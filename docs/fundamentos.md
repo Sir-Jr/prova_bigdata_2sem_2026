@@ -26,6 +26,8 @@ O `events.jsonl` em escala não está na amostra; ele foi gerado com o gerador
 fornecido, nos parâmetros padrão do modo `escala`:
 
 ```bash
+docker build -t mercadofacil .           # mesma tag do cabeçalho do Dockerfile
+mkdir -p aws-lab/data/escala             # criada pelo usuário: se o Docker criar, o dono é root
 docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v "$PWD/aws-lab/data/escala:/saida" mercadofacil \
   python gerar_dados.py --modo escala --seed 42 --formatos events.jsonl --saida /saida
@@ -80,7 +82,7 @@ número de blocos.
 | Blocos | **5** (4 cheios + 1 de 111,65 MiB) | **6** (5 cheios + 1 de 13,95 MB) |
 | Réplicas de bloco | 15 | 18 |
 | Espaço bruto | 1.961.842.371 B | 1.961.842.371 B (igual) |
-| Tarefas de map (1 por bloco) | 5 | 6 |
+| Tarefas de map (1 por split; split = bloco, no padrão) | 5 | 6 |
 
 O espaço bruto **não depende** do tamanho do bloco, só da replicação. O
 tamanho do bloco muda a quantidade de blocos, de metadados no NameNode e de
@@ -90,9 +92,11 @@ tarefas de map.
 
 - **Tamanho do bloco (128 MiB)**
   - É a unidade de **distribuição e de paralelismo**: cada bloco pode ficar
-    num DataNode diferente, e o MapReduce cria uma tarefa de map por bloco
-    (5 aqui), que roda de preferência no nó onde o bloco está (localidade
-    do dado).
+    num DataNode diferente. O MapReduce cria uma tarefa de map por
+    **split**; por padrão o split tem o tamanho do bloco (ajustável por
+    `mapreduce.input.fileinputformat.split.minsize`/`maxsize`), o que dá 5
+    tarefas aqui, cada uma rodando de preferência no nó onde o bloco está
+    (localidade do dado).
   - Blocos grandes mantêm pequeno o número de objetos que o **NameNode**
     guarda em memória. O NameNode guarda só os **metadados** (quais blocos
     formam o arquivo e onde está cada réplica), não os dados.
