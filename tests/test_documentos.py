@@ -39,6 +39,7 @@ def test_buscar_igualdade_ne_e_exists(colecao: Colecao) -> None:
     assert ids(colecao.buscar({"category": None})) == [4, 5]
     assert ids(colecao.buscar({"category": {"$ne": None}})) == [1, 2, 3]
     assert ids(colecao.buscar({"category": {"$exists": False}})) == [5]
+    assert ids(colecao.buscar({"category": {"$nin": [None, "moda"]}})) == [1, 3]
     assert ids(colecao.buscar()) == [1, 2, 3, 4, 5]
 
 

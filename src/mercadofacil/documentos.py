@@ -19,10 +19,15 @@ Só os operadores necessários estão implementados; qualquer outro gera
 Operadores suportados:
 
 - filtro (``buscar`` e ``$match``): igualdade (``{"campo": valor}``),
-  ``{"campo": {"$ne": valor}}`` e ``{"campo": {"$exists": bool}}``. Como no
-  MongoDB, um campo ausente é tratado como ``None`` na igualdade e no ``$ne``;
+  ``{"campo": {"$ne": valor}}``, ``{"campo": {"$nin": [valores]}}`` e
+  ``{"campo": {"$exists": bool}}``. Como no MongoDB, um campo ausente é
+  tratado como ``None`` na igualdade, no ``$ne`` e no ``$nin``;
 - ``$group``: ``{"_id": "$campo" | constante, "saida": {"$sum": 1 | "$campo"}}``;
 - ``$sort``: ``{"campo": 1 | -1, ...}``; ``None`` vem antes dos demais valores.
+
+As comparações seguem a semântica do Python, não a do BSON: ``True == 1``
+(um filtro ``{"x": 1}`` casa com ``x: true``) e um ``$sort`` sobre tipos
+misturados levanta ``TypeError`` em vez de usar a ordem entre tipos do MongoDB.
 """
 
 from __future__ import annotations
@@ -57,6 +62,9 @@ def _casa(documento: Mapping[str, Any], filtro: Mapping[str, Any]) -> bool:
             for operador, argumento in condicao.items():
                 if operador == "$ne":
                     if valor == argumento:
+                        return False
+                elif operador == "$nin":
+                    if valor in argumento:
                         return False
                 elif operador == "$exists":
                     if (campo in documento) != bool(argumento):
