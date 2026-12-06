@@ -261,7 +261,95 @@
     com **watermark** para aceitar eventos atrasados e limpar o estado.
 
 ## NoSQL
-(mesmos campos)
+- **Problema:**
+  - Modelar o catálogo (`products.json`: na amostra, 10 produtos e 3
+    categorias; em escala, 250 mil produtos) num modelo NoSQL e contar os
+    produtos por categoria como consulta desse modelo.
+  - Ter um *parser* e um *printer* com `parse(print(parse(x))) == parse(x)`,
+    normalizando `product_id` para `int` e `price` para `float` e mantendo a
+    ordem `product_id, category, brand, price, title`.
+  - Tudo sem servidor de banco e sem rede.
+- **Escolha:** modelo de **documentos**, como antecipado no `planejamento.md`
+  (§4).
+  - `documentos.py` é uma coleção em memória: índice único sobre a chave
+    (`_id` = `product_id`), `inserir` (rejeita duplicata), `buscar(filtro)` e
+    `agregar(pipeline)`.
+  - O pipeline é interpretado estágio a estágio (`$match` com igualdade,
+    `$ne` e `$exists`; `$group` com `$sum`; `$sort`). Um operador desconhecido
+    gera erro em vez de ser ignorado.
+  - A consulta é um dado, o mesmo pipeline que rodaria num MongoDB:
+    `[{$match: {category: {$ne: null}}}, {$group: {_id: "$category",
+    quantidade: {$sum: 1}}}, {$sort: {_id: 1}}]`.
+  - `parse(texto) → list[dict]` e `imprimir(list) → str`. O printer é
+    `json.dumps(indent=2, ensure_ascii=False)` + `\n`, sem `sort_keys` e sem
+    arredondar o `price`.
+- **Alternativas consideradas:**
+
+  | Modelo | Como ficaria o catálogo | "Produtos por categoria" |
+  |---|---|---|
+  | Chave-valor (Redis) | `produto:2000 → objeto` | Sem consulta por valor: é preciso percorrer todas as chaves ou manter à mão um contador por categoria (`INCR`), atualizado em toda escrita |
+  | **Documentos (MongoDB)** | um documento por produto, igual ao JSON | Natural: `$group` por `category`, com índice secundário se precisar |
+  | Colunar (Cassandra) | tabela modelada pela consulta, com `category` como chave de partição | Exige uma tabela só para essa pergunta, ou um `COUNT` que varre todas as partições |
+  | Grafo (Neo4j) | nós `Produto` e `Categoria`, aresta `PERTENCE_A` | É o grau do nó `Categoria`, mas é excessivo: os produtos não se relacionam entre si |
+
+  - MongoDB, mongomock ou Redis de verdade: fora do `requirements.txt` e sem
+    servidor no container.
+  - `sqlite3` (já vem no Python): é **relacional** (esquema fixo, SQL),
+    trocaria o tema da tarefa e repetiria o estágio `sql`.
+  - `collections.Counter`: dá o mesmo número, mas não é uma consulta em
+    nenhum modelo de dados; é usado só como **oráculo** nos testes.
+- **Por que a escolha:**
+  - O catálogo já é um array de documentos JSON semiestruturados, e a
+    pergunta agrupa por um atributo: o documento casa com o dado e com a
+    consulta, sem modelar a tabela em função da pergunta.
+  - Testes: 53, sendo 300 catálogos gerados pelo `hypothesis`. Na medição,
+    889 produtos brutos, dos quais 393 válidos; 234 com campos extras, 335
+    com `product_id` em texto, 140 com `price` em texto e 224 catálogos com
+    acentos ou emojis, além de JSON com indentação e separadores variados.
+    Os testes comparam a igualdade **e** a ordem das chaves, que o `==` de
+    dicts ignora.
+  - **Por que a propriedade tem essa forma:** `print(parse(x)) == x` é falso
+    para entradas legítimas (espaços, ordem de campos, `"2000"` × `2000`,
+    `100` × `100.0`). A forma do contrato garante que, depois da primeira
+    normalização, imprimir e reler não altera nada. Para o arquivo canônico
+    da amostra, até `imprimir(parse(x)) == x` vale byte a byte, porque o
+    printer usa o mesmo formato do gerador.
+  - **Floats:** o printer não arredonda. O `repr` do float é a menor string
+    que volta exatamente ao mesmo valor; com 2 casas, `0.125` viraria `0.12`
+    e a propriedade quebraria.
+  - **Normalização:**
+    - `product_id`: `"2000"` e `2000.0` viram `2000`; `"2000.5"`, `true` e
+      `"abc"` são inválidos (`bool` é testado antes de `int`).
+    - `price`: `100` vira `100.0` e `"99.90"` vira `99.9`; `"abc"`, `true`,
+      NaN e infinito são inválidos.
+    - Um produto inválido sai do catálogo com a posição e o motivo no log,
+      sem derrubar o arquivo, como as linhas inválidas do `stream`. Assim a
+      propriedade vale para qualquer array JSON. Erro estrutural (não é
+      JSON, não é array, `NaN` literal) falha o estágio com código 1.
+  - **Chave duplicada:** rejeitada, como o `DuplicateKeyError` do MongoDB.
+    Fica o primeiro, e o duplicado vai para o log. Sobrescrever ou duplicar
+    mudaria a contagem em silêncio.
+  - **Categoria nula ou ausente:** o documento é guardado, mas o `$match`
+    o deixa fora da contagem (as chaves de um objeto JSON precisam ser
+    texto), com aviso e a quantidade no log.
+  - **Campos:** os 5 fixos vêm em ordem; os extras (ex.: `stock`) são
+    mantidos depois deles; um campo que falta vira `null`, exceto o
+    `product_id`, que é a chave.
+  - Tempo: ~0,2 s por execução, sem JVM.
+- **Limitações e riscos:**
+  - A coleção vive só na memória do processo: não persiste, não tem
+    concorrência nem índices secundários, e a agregação percorre todos os
+    documentos. Serve para 10 produtos ou para os 250 mil em escala, não
+    para um catálogo que não caiba na memória.
+  - Só os operadores usados foram implementados.
+  - Categorias que diferem só na caixa (`moda` × `Moda`) são contadas
+    separadamente; padronizar texto é trabalho da camada silver (B11).
+  - A ordem das chaves do `catalog_query.json` é por code point (`Moda`
+    vem antes de `livros`).
+- **O que mudaria em outro cenário:** com o catálogo como fonte de uma
+  aplicação, eu usaria um MongoDB de verdade, com índice em `category`
+  (`createIndex({category: 1})`), o mesmo pipeline em `aggregate()` e uma
+  validação de esquema (`$jsonSchema`) no lugar da normalização em Python.
 
 ## RDD
 (mesmos campos)
