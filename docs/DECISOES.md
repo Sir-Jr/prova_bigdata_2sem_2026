@@ -230,7 +230,11 @@
     PERMISSIVE, uma linha com JSON inválido, `event_type` nulo ou sem o
     campo vira o grupo nulo. Ele sai do CSV ("contagem de eventos" = eventos
     com tipo) e aparece no log como aviso, com a quantidade. O FAILFAST
-    perderia a contagem inteira por uma linha.
+    perderia a contagem inteira por uma linha. Já uma linha com `event_type`
+    válido e outro campo de tipo errado (ex.: `"price": "abc"`) **é
+    contada**: o Spark 3.5 anula só o campo inválido (resultado parcial),
+    com o esquema completo ou reduzido; há teste para esse caso. O esquema
+    completo fica porque documenta o contrato do evento.
   - Tempo medido: ~6,8 s por execução no container, dos quais ~2–5 s são da
     JVM. Cada micro-batch extra custa ~0,25 s.
 - **Limitações e riscos:**
@@ -240,12 +244,19 @@
     teriam de ser bem maiores.
   - A ordem entre partes depende do mtime; dentro de uma parte, a ordem não
     importa para a contagem.
+  - O log de "eventos lidos" vem do `recentProgress`, que guarda só os
+    últimos 100 batches (`spark.sql.streaming.numRecentProgressUpdates`).
+    Com milhares de partes, os batches antigos aparecem como "n/d" no log; a
+    contagem não é afetada.
   - Um tipo fora do domínio (ex.: `click`) é contado como um tipo novo, sem
     validação de domínio. A validação fica para a camada silver (B11).
 - **O que mudaria em outro cenário:**
   - Com eventos chegando de verdade (site, app), eu usaria **Kafka** como
     fonte, com `startingOffsets`, checkpoint persistente (para retomar sem
-    reler) e trigger contínuo (`processingTime`).
+    reler) e trigger `processingTime` (um micro-batch a cada intervalo fixo,
+    sem parar). O trigger `continuous` é outro modo, experimental e de
+    latência de ~1 ms, que não aceita agregações, então não serviria para
+    esta contagem.
   - Para contar por período (ex.: por hora), usaria `window` sobre o `ts`
     com **watermark** para aceitar eventos atrasados e limpar o estado.
 
