@@ -66,11 +66,14 @@ def _criar_parser() -> argparse.ArgumentParser:
 
 
 def _configurar_log() -> None:
+    # Bibliotecas (py4j, pyspark) só aparecem a partir de WARNING; o INFO
+    # fica restrito aos logs da própria solução.
     logging.basicConfig(
-        level=logging.INFO,
-        format="[mercadofacil] %(levelname)s: %(message)s",
+        level=logging.WARNING,
+        format="[%(name)s] %(levelname)s: %(message)s",
         stream=sys.stderr,
     )
+    log.setLevel(logging.INFO)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
