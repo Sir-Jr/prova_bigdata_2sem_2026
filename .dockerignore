@@ -1,0 +1,42 @@
+# Contexto do build: só o necessário para executar e testar a solução.
+
+# Controle de versão e editores
+.git
+.gitignore
+.vscode/
+.idea/
+.claude/
+CLAUDE.local.md
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.hypothesis/
+venv/
+.venv/
+*.egg-info/
+
+# Spark
+derby.log
+metastore_db/
+spark-warehouse/
+
+# Dados gerados para a nuvem (GB) e infraestrutura
+aws-lab/data/
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+
+# Segredos (nunca entram na imagem)
+.env
+.env.*
+.aws/
+credentials
+*.pem
+*.key
+
+# Registro integral das sessões com IA (não é necessário para executar)
+docs/ia/
