@@ -52,7 +52,7 @@ digraph arquitetura {
         label="3. Processamento local — container Docker (Python 3.10 + JDK 17 + Spark 3.5.1)\nsem rede e sem credenciais AWS: não envia nada para a nuvem";
         style="rounded,filled"; fillcolor="#e8f1fb"; color="#4a7ab8"; fontsize=13;
 
-        runsh    [label="./run.sh <estágio>\n--input --output\n(executa qualquer estágio)", fillcolor="#d0e2f7"];
+        runsh    [label="./run.sh <estágio>\n--input --output\n(executa qualquer estágio)", fillcolor="#d0e2f7", color="#000000", penwidth=2.2];  // implementado no B2
 
         subgraph cluster_estagios {
             label="Estágios — cada caixa: ← entrada → saída";
