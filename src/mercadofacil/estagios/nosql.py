@@ -36,9 +36,14 @@ CAMPOS = ("product_id", "category", "brand", "price", "title")
 CAMPOS_TEXTO = ("category", "brand", "title")
 
 # A consulta, como dado: o mesmo pipeline que rodaria num MongoDB
-# (db.produtos.aggregate(...)). Produtos sem categoria ficam fora da contagem.
+# (db.produtos.aggregate(...)). Produtos sem categoria (nula, ausente ou texto
+# vazio) ficam fora da contagem; a regra fica na consulta, não no dado.
+# O $sort mantém a consulta igual à do MongoDB, mas quem garante a ordem do
+# catalog_query.json é o escrever_json (sort_keys). As duas ordens coincidem
+# (code point); trocar o $sort para -1 não muda o arquivo.
+SEM_CATEGORIA: list[Any] = [None, ""]
 PIPELINE_PRODUTOS_POR_CATEGORIA: list[dict[str, Any]] = [
-    {"$match": {"category": {"$ne": None}}},
+    {"$match": {"category": {"$nin": SEM_CATEGORIA}}},
     {"$group": {"_id": "$category", "quantidade": {"$sum": 1}}},
     {"$sort": {"_id": 1}},
 ]
@@ -48,6 +53,8 @@ Produto = dict[str, Any]
 log = logging.getLogger("mercadofacil.nosql")
 
 _INTEIRO = re.compile(r"[+-]?\d+")
+# Literal decimal: recusa o que o float() aceitaria a mais ("1_000", "nan", "inf").
+_DECIMAL = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 
 
 class CatalogoInvalido(ValueError):
@@ -64,6 +71,24 @@ class Rejeicao:
 
     posicao: int
     motivo: str
+
+
+@dataclass(frozen=True)
+class Anulacao:
+    """Campo inválido que virou ``null``; o produto continua no catálogo."""
+
+    posicao: int
+    campo: str
+    motivo: str
+
+
+@dataclass(frozen=True)
+class Analise:
+    """Resultado do parse com o registro do que foi rejeitado ou anulado."""
+
+    produtos: list[dict[str, Any]]
+    rejeicoes: list[Rejeicao]
+    anulacoes: list[Anulacao]
 
 
 # ------------------------------------------------------------------ normalização
@@ -88,7 +113,8 @@ def normalizar_product_id(valor: Any) -> int:
 def normalizar_price(valor: Any) -> float | None:
     """``100`` → ``100.0``, ``"99.90"`` → ``99.9``; ``None`` continua ``None``.
 
-    Recusa booleanos, texto não numérico e valores não finitos (NaN, infinito).
+    Recusa booleanos, valores não finitos (NaN, infinito) e texto que não seja
+    um literal decimal (ex.: ``"abc"``, ``"1_000"``, ``"nan"``).
     """
     if valor is None:
         return None
@@ -97,10 +123,9 @@ def normalizar_price(valor: Any) -> float | None:
     if isinstance(valor, (int, float)):
         numero = float(valor)
     elif isinstance(valor, str):
-        try:
-            numero = float(valor.strip())
-        except ValueError:
-            raise ValorInvalido(f"price não numérico: {valor!r}") from None
+        if not _DECIMAL.fullmatch(valor.strip()):
+            raise ValorInvalido(f"price não numérico: {valor!r}")
+        numero = float(valor.strip())
     else:
         raise ValorInvalido(f"price inválido: {valor!r}")
     if not math.isfinite(numero):
@@ -114,25 +139,34 @@ def _normalizar_texto(campo: str, valor: Any) -> str | None:
     raise ValorInvalido(f"{campo} deve ser texto ou null: {valor!r}")
 
 
-def normalizar_produto(bruto: Any) -> Produto:
-    """Devolve o produto com os 5 campos na ordem do contrato e os extras depois.
+def normalizar_produto(bruto: Any) -> tuple[Produto, list[tuple[str, str]]]:
+    """Devolve o produto normalizado e a lista ``(campo, motivo)`` dos anulados.
 
-    Campo de texto ou ``price`` ausente vira ``None``; sem ``product_id`` o
-    produto é inválido (é a chave do documento).
+    Os 5 campos vêm na ordem do contrato e os extras depois. Um campo ausente
+    vira ``None``. Um ``price``, ``category``, ``brand`` ou ``title`` inválido
+    também vira ``None`` e é registrado; o produto continua (como o evento com
+    campo inválido no ``stream``). Só o produto sem chave válida é rejeitado:
+    não é objeto, não tem ``product_id`` ou o ``product_id`` é inválido.
     """
     if not isinstance(bruto, dict):
         raise ValorInvalido(f"produto deve ser um objeto JSON: {bruto!r}")
     if "product_id" not in bruto:
         raise ValorInvalido("produto sem product_id")
     produto: Produto = {"product_id": normalizar_product_id(bruto["product_id"])}
-    produto["category"] = _normalizar_texto("category", bruto.get("category"))
-    produto["brand"] = _normalizar_texto("brand", bruto.get("brand"))
-    produto["price"] = normalizar_price(bruto.get("price"))
-    produto["title"] = _normalizar_texto("title", bruto.get("title"))
+    anulados: list[tuple[str, str]] = []
+    for campo in CAMPOS[1:]:
+        normalizar = normalizar_price if campo == "price" else (
+            lambda valor, campo=campo: _normalizar_texto(campo, valor)
+        )
+        try:
+            produto[campo] = normalizar(bruto.get(campo))
+        except ValorInvalido as erro:
+            produto[campo] = None
+            anulados.append((campo, str(erro)))
     for campo, valor in bruto.items():  # extras, na ordem original
         if campo not in CAMPOS:
             produto[campo] = valor
-    return produto
+    return produto, anulados
 
 
 # ------------------------------------------------------------------ parse / imprimir
@@ -140,12 +174,12 @@ def _recusar_constante(nome: str) -> float:
     raise CatalogoInvalido(f"{nome} não é JSON válido")
 
 
-def analisar(texto: str) -> tuple[list[Produto], list[Rejeicao]]:
-    """Lê o texto do catálogo e devolve ``(produtos válidos, rejeições)``.
+def analisar(texto: str) -> Analise:
+    """Lê o texto do catálogo e devolve produtos, rejeições e anulações.
 
     Erro estrutural (não é JSON, não é array, ``NaN``/``Infinity``) levanta
-    ``CatalogoInvalido``. Um produto inválido fica fora, com o motivo, sem
-    derrubar o catálogo inteiro.
+    ``CatalogoInvalido``. Um produto sem chave válida fica fora, com o motivo,
+    sem derrubar o catálogo inteiro; um campo inválido vira ``null``.
     """
     try:
         dados = json.loads(texto, parse_constant=_recusar_constante)
@@ -154,20 +188,21 @@ def analisar(texto: str) -> tuple[list[Produto], list[Rejeicao]]:
     if not isinstance(dados, list):
         raise CatalogoInvalido(f"o catálogo deve ser um array, veio {type(dados).__name__}")
 
-    produtos: list[Produto] = []
-    rejeicoes: list[Rejeicao] = []
+    analise = Analise(produtos=[], rejeicoes=[], anulacoes=[])
     for posicao, bruto in enumerate(dados):
         try:
-            produtos.append(normalizar_produto(bruto))
+            produto, anulados = normalizar_produto(bruto)
         except ValorInvalido as erro:
-            rejeicoes.append(Rejeicao(posicao, str(erro)))
-    return produtos, rejeicoes
+            analise.rejeicoes.append(Rejeicao(posicao, str(erro)))
+            continue
+        analise.produtos.append(produto)
+        analise.anulacoes.extend(Anulacao(posicao, c, m) for c, m in anulados)
+    return analise
 
 
 def parse(texto: str) -> list[Produto]:
     """Parser do catálogo: texto JSON → lista de produtos normalizados."""
-    produtos, _ = analisar(texto)
-    return produtos
+    return analisar(texto).produtos
 
 
 def imprimir(catalogo: list[Produto]) -> str:
@@ -216,19 +251,28 @@ def localizar_entrada(entrada: Path) -> Path:
 def executar(entrada: Path, saida: Path) -> None:
     """Ponto de entrada do estágio (chamado pela CLI)."""
     arquivo = localizar_entrada(entrada)
-    produtos, rejeicoes = analisar(arquivo.read_text(encoding="utf-8-sig"))
-    for rejeicao in rejeicoes:
+    analise = analisar(arquivo.read_text(encoding="utf-8-sig"))
+    for rejeicao in analise.rejeicoes:
         log.warning("produto na posição %d rejeitado: %s", rejeicao.posicao, rejeicao.motivo)
+    for anulacao in analise.anulacoes:
+        log.warning(
+            "produto na posição %d: campo %s anulado (%s)",
+            anulacao.posicao, anulacao.campo, anulacao.motivo,
+        )
 
-    colecao, duplicados = carregar_colecao(produtos)
-    sem_categoria = len(colecao.buscar({"category": None}))
-    if sem_categoria:
-        log.warning("%d produtos sem categoria ficam fora da contagem", sem_categoria)
+    colecao, duplicados = carregar_colecao(analise.produtos)
+    com_categoria = len(colecao.buscar({"category": {"$nin": SEM_CATEGORIA}}))
+    if len(colecao) > com_categoria:
+        log.warning(
+            "%d produtos sem categoria (nula, ausente ou vazia) ficam fora da contagem",
+            len(colecao) - com_categoria,
+        )
 
     resultado = produtos_por_categoria(colecao)
     log.info(
-        "coleção 'produtos': %d documentos (%d rejeitados, %d duplicados); "
-        "%d categorias",
-        len(colecao), len(rejeicoes), duplicados, len(resultado),
+        "coleção 'produtos': %d documentos (%d rejeitados, %d duplicados, "
+        "%d campos anulados); %d categorias",
+        len(colecao), len(analise.rejeicoes), duplicados, len(analise.anulacoes),
+        len(resultado),
     )
     escrever_json(saida, resultado)

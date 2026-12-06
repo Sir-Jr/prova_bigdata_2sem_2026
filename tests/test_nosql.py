@@ -45,7 +45,10 @@ def test_product_id_invalido(valor: Any) -> None:
 
 @pytest.mark.parametrize(
     ("valor", "esperado"),
-    [(100, 100.0), (99.9, 99.9), ("99.90", 99.9), (" 1e2 ", 100.0), (None, None)],
+    [
+        (100, 100.0), (99.9, 99.9), ("99.90", 99.9), (" 1e2 ", 100.0), (None, None),
+        (".5", 0.5), ("-3", -3.0), ("1E3", 1000.0), ("2000.0", 2000.0),
+    ],
 )
 def test_price_normalizado(valor: Any, esperado: float | None) -> None:
     resultado = nosql.normalizar_price(valor)
@@ -53,7 +56,10 @@ def test_price_normalizado(valor: Any, esperado: float | None) -> None:
     assert resultado is None or type(resultado) is float
 
 
-@pytest.mark.parametrize("valor", ["abc", True, "nan", "inf", float("inf"), {"v": 1}])
+@pytest.mark.parametrize(
+    "valor",
+    ["abc", True, "nan", "inf", "Infinity", float("inf"), {"v": 1}, "1_000", "", "1e", "0x10"],
+)
 def test_price_invalido(valor: Any) -> None:
     with pytest.raises(ValorInvalido):
         nosql.normalizar_price(valor)
@@ -72,19 +78,28 @@ def test_ordem_dos_campos_extras_e_ausentes() -> None:
     }
 
 
-def test_produto_invalido_sai_com_motivo_sem_derrubar_o_catalogo() -> None:
+def test_sem_chave_valida_rejeita_produto_e_campo_invalido_so_anula() -> None:
     texto = json.dumps([
         {"product_id": 1, "category": "a"},
-        {"product_id": True, "category": "a"},
-        {"category": "sem id"},
-        "não é objeto",
-        {"product_id": 2, "category": 123},
-        {"product_id": 3, "price": "abc"},
+        {"product_id": True, "category": "a"},              # chave inválida: rejeitado
+        {"category": "sem id"},                             # sem chave: rejeitado
+        "não é objeto",                                     # rejeitado
+        {"product_id": 2, "category": 123},                 # category anulada
+        {"product_id": 3, "category": "a", "price": "abc", "brand": 7, "title": []},
     ])
-    produtos, rejeicoes = nosql.analisar(texto)
-    assert [p["product_id"] for p in produtos] == [1]
-    assert [r.posicao for r in rejeicoes] == [1, 2, 3, 4, 5]
-    assert all(r.motivo for r in rejeicoes)
+    analise = nosql.analisar(texto)
+    assert [p["product_id"] for p in analise.produtos] == [1, 2, 3]
+    assert [r.posicao for r in analise.rejeicoes] == [1, 2, 3]
+    assert all(r.motivo for r in analise.rejeicoes)
+    assert [(a.posicao, a.campo) for a in analise.anulacoes] == [
+        (4, "category"), (5, "brand"), (5, "price"), (5, "title"),
+    ]
+    _, sem_categoria, com_campos_ruins = analise.produtos
+    assert sem_categoria["category"] is None
+    # Como no stream: o campo ruim vira null, a categoria válida continua.
+    assert com_campos_ruins == {
+        "product_id": 3, "category": "a", "brand": None, "price": None, "title": None,
+    }
 
 
 @pytest.mark.parametrize(
@@ -121,16 +136,16 @@ _product_id = (
     st.integers(-10**9, 10**9)
     | st.integers(-10**9, 10**9).map(str)
     | st.integers(-10**6, 10**6).map(float)
-    | st.sampled_from(["2000.5", True, None, "abc", 1.5])  # inválidos: produto sai
+    | st.sampled_from(["2000.5", True, None, "abc", 1.5])  # chave inválida: produto sai
 )
 _price = (
     st.floats(allow_nan=False, allow_infinity=False)
     | st.integers(-10**6, 10**6)
     | st.floats(allow_nan=False, allow_infinity=False).map(repr)
     | st.none()
-    | st.sampled_from(["abc", True])  # inválidos: produto sai
+    | st.sampled_from(["abc", True, "1_000"])  # inválidos: o campo vira null
 )
-_campo_texto = _texto | st.none() | st.just(7)  # 7: tipo errado, produto sai
+_campo_texto = _texto | st.none() | st.just(7)  # 7: tipo errado, o campo vira null
 
 
 @st.composite
@@ -161,7 +176,9 @@ def _catalogo_texto(draw: st.DrawFn) -> str:
     )
 
 
-@settings(max_examples=300, deadline=None)
+# derandomize: os mesmos 300 catálogos em toda execução (hypothesis fixado no
+# requirements.txt), para a suíte e os números do DECISOES.md serem reproduzíveis.
+@settings(max_examples=300, deadline=None, derandomize=True)
 @given(x=_catalogo_texto())
 def test_propriedade_round_trip(x: str) -> None:
     uma_vez = parse(x)
@@ -198,6 +215,19 @@ def test_consulta_e_um_pipeline_de_agregacao() -> None:
     assert estagios == ["$match", "$group", "$sort"]
 
 
+def test_ordem_do_arquivo_nao_depende_do_sort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Quem garante a ordem do arquivo é o escrever_json (sort_keys), não o $sort.
+    invertido = [*nosql.PIPELINE_PRODUTOS_POR_CATEGORIA[:-1], {"$sort": {"_id": -1}}]
+    monkeypatch.setattr(nosql, "PIPELINE_PRODUTOS_POR_CATEGORIA", invertido)
+    texto, _ = _rodar(PRODUTOS, tmp_path)
+    monkeypatch.undo()
+    (tmp_path / "b").mkdir()
+    esperado, _ = _rodar(PRODUTOS, tmp_path / "b")
+    assert texto == esperado
+
+
 def test_estagio_duplicado_e_sem_categoria_ficam_fora_com_aviso(
     tmp_path: Path, caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -210,13 +240,16 @@ def test_estagio_duplicado_e_sem_categoria_ficam_fora_com_aviso(
         {"product_id": 4},
         {"product_id": "x", "category": "moda"},   # inválido
         {"product_id": 5, "category": "Moda"},     # caixa diferente = outra categoria
+        {"product_id": 6, "category": ""},         # texto vazio = sem categoria
+        {"product_id": 7, "category": "livros", "price": "abc"},  # contado; price anulado
     ]), encoding="utf-8")
     with caplog.at_level(logging.WARNING, logger="mercadofacil.nosql"):
         _, resultado = _rodar(origem, tmp_path)
-    assert resultado == {"Moda": 1, "livros": 2}
+    assert resultado == {"Moda": 1, "livros": 3}
     assert "já existe" in caplog.text
-    assert "2 produtos sem categoria" in caplog.text
+    assert "3 produtos sem categoria" in caplog.text
     assert "posição 5 rejeitado" in caplog.text
+    assert "posição 8: campo price anulado" in caplog.text
 
 
 def test_estagio_catalogo_vazio_gera_objeto_vazio(tmp_path: Path) -> None:

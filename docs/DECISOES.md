@@ -275,11 +275,15 @@
     (`_id` = `product_id`), `inserir` (rejeita duplicata), `buscar(filtro)` e
     `agregar(pipeline)`.
   - O pipeline é interpretado estágio a estágio (`$match` com igualdade,
-    `$ne` e `$exists`; `$group` com `$sum`; `$sort`). Um operador desconhecido
-    gera erro em vez de ser ignorado.
+    `$ne`, `$nin` e `$exists`; `$group` com `$sum`; `$sort`). Um operador
+    desconhecido gera erro em vez de ser ignorado.
   - A consulta é um dado, o mesmo pipeline que rodaria num MongoDB:
-    `[{$match: {category: {$ne: null}}}, {$group: {_id: "$category",
+    `[{$match: {category: {$nin: [null, ""]}}}, {$group: {_id: "$category",
     quantidade: {$sum: 1}}}, {$sort: {_id: 1}}]`.
+  - O `$sort` fica para a consulta ser igual à do MongoDB, mas quem garante
+    a ordem do `catalog_query.json` é o `escrever_json` (`sort_keys`). As
+    duas ordens coincidem (code point), e trocar o `$sort` para `-1` não
+    muda o arquivo (há teste para isso).
   - `parse(texto) → list[dict]` e `imprimir(list) → str`. O printer é
     `json.dumps(indent=2, ensure_ascii=False)` + `\n`, sem `sort_keys` e sem
     arredondar o `price`.
@@ -302,12 +306,14 @@
   - O catálogo já é um array de documentos JSON semiestruturados, e a
     pergunta agrupa por um atributo: o documento casa com o dado e com a
     consulta, sem modelar a tabela em função da pergunta.
-  - Testes: 53, sendo 300 catálogos gerados pelo `hypothesis`. Na medição,
-    889 produtos brutos, dos quais 393 válidos; 234 com campos extras, 335
-    com `product_id` em texto, 140 com `price` em texto e 224 catálogos com
-    acentos ou emojis, além de JSON com indentação e separadores variados.
-    Os testes comparam a igualdade **e** a ordem das chaves, que o `==` de
-    dicts ignora.
+  - Testes: 63, sendo 300 catálogos gerados pelo `hypothesis` com
+    `derandomize=True`: com o `hypothesis==6.168.0` fixado, toda execução
+    gera os mesmos catálogos. Medidos nesse teste (repetível): 1.060
+    produtos brutos, 783 mantidos e 277 rejeitados por chave inválida; 326
+    campos anulados; 445 produtos com campos extras; 432 com `product_id` em
+    texto e 182 com `price` em texto; 225 catálogos com acentos ou emojis;
+    além de JSON com indentação e separadores variados. Os testes comparam a
+    igualdade **e** a ordem das chaves, que o `==` de dicts ignora.
   - **Por que a propriedade tem essa forma:** `print(parse(x)) == x` é falso
     para entradas legítimas (espaços, ordem de campos, `"2000"` × `2000`,
     `100` × `100.0`). A forma do contrato garante que, depois da primeira
@@ -318,20 +324,35 @@
     que volta exatamente ao mesmo valor; com 2 casas, `0.125` viraria `0.12`
     e a propriedade quebraria.
   - **Normalização:**
-    - `product_id`: `"2000"` e `2000.0` viram `2000`; `"2000.5"`, `true` e
-      `"abc"` são inválidos (`bool` é testado antes de `int`).
-    - `price`: `100` vira `100.0` e `"99.90"` vira `99.9`; `"abc"`, `true`,
-      NaN e infinito são inválidos.
-    - Um produto inválido sai do catálogo com a posição e o motivo no log,
-      sem derrubar o arquivo, como as linhas inválidas do `stream`. Assim a
-      propriedade vale para qualquer array JSON. Erro estrutural (não é
-      JSON, não é array, `NaN` literal) falha o estágio com código 1.
+    - `product_id`: `"2000"` e `2000.0` viram `2000`; `"2000.5"`, `"2000.0"`,
+      `true` e `"abc"` são inválidos (`bool` é testado antes de `int`).
+    - `price`: `100` vira `100.0` e `"99.90"` vira `99.9`. Em texto, só vale
+      um literal decimal: `"abc"`, `"1_000"`, `"nan"` e `"inf"` (que o
+      `float()` do Python aceitaria) são inválidos, assim como `true`, NaN e
+      infinito.
+  - **Campo inválido × produto inválido (coerente com o `stream`):**
+    - Um `price`, `category`, `brand` ou `title` inválido **vira `null`**, e
+      o produto **continua no catálogo e na contagem**. O log registra a
+      posição, o campo e o motivo. É a mesma decisão do B4, onde o evento
+      com `price` de tipo errado é contado: um preço ruim não muda a
+      categoria do produto.
+    - Uma `category` de tipo errado (ex.: `123`) vira `null` e cai em "sem
+      categoria", como o `event_type` inválido do `stream` cai no grupo nulo.
+    - Só é **rejeitado inteiro** o produto sem chave válida (não é objeto,
+      não tem `product_id` ou o `product_id` é inválido): sem `_id`, não há
+      documento. Ele sai com a posição e o motivo no log, sem derrubar o
+      arquivo.
+    - A propriedade continua valendo para qualquer array JSON: o campo já
+      sai do primeiro `parse` como `null`, e `null` volta `null`.
+    - Erro estrutural (não é JSON, não é array, `NaN` literal) falha o
+      estágio com código 1.
   - **Chave duplicada:** rejeitada, como o `DuplicateKeyError` do MongoDB.
     Fica o primeiro, e o duplicado vai para o log. Sobrescrever ou duplicar
     mudaria a contagem em silêncio.
-  - **Categoria nula ou ausente:** o documento é guardado, mas o `$match`
-    o deixa fora da contagem (as chaves de um objeto JSON precisam ser
-    texto), com aviso e a quantidade no log.
+  - **Categoria nula, ausente ou vazia (`""`):** o documento é guardado,
+    mas o `$match` o deixa fora da contagem, com aviso e a quantidade no
+    log. Uma chave vazia no JSON de saída não diria nada sobre a categoria.
+    A regra fica na consulta, não no dado: o documento continua como veio.
   - **Campos:** os 5 fixos vêm em ordem; os extras (ex.: `stock`) são
     mantidos depois deles; um campo que falta vira `null`, exceto o
     `product_id`, que é a chave.
@@ -342,6 +363,15 @@
     documentos. Serve para 10 produtos ou para os 250 mil em escala, não
     para um catálogo que não caiba na memória.
   - Só os operadores usados foram implementados.
+  - As comparações seguem a semântica do Python, não a do BSON: `True == 1`
+    (um filtro `{x: 1}` casaria com `x: true`, o que o MongoDB não faz) e um
+    `$sort` sobre tipos misturados levanta `TypeError` em vez de usar a
+    ordem entre tipos do MongoDB. Nenhum dos dois afeta este estágio.
+  - O `product_id` em texto precisa ser um inteiro literal: `"2000.0"` é
+    recusado, embora o número `2000.0` seja aceito. O número costuma vir de
+    um serializador que grava inteiros como float; o texto é ambíguo.
+  - Uma categoria só com espaços (`" "`) é contada como categoria; a
+    padronização de texto fica para a camada silver (B11).
   - Categorias que diferem só na caixa (`moda` × `Moda`) são contadas
     separadamente; padronizar texto é trabalho da camada silver (B11).
   - A ordem das chaves do `catalog_query.json` é por code point (`Moda`
