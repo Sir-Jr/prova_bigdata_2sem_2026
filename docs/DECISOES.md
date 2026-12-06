@@ -175,7 +175,79 @@
   (`sortBy`), gravando a saída sem passar pelo driver.
 
 ## stream
-(mesmos campos)
+- **Problema:** contar os eventos por `event_type` consumindo o
+  `events.jsonl` como **fluxo**, não como lote, num container sem Kafka e
+  sem rede, e terminar com o total acumulado (amostra: 60 eventos, 3 tipos;
+  40 `view`, 14 `add_to_cart`, 6 `purchase`).
+- **Escolha:** Spark Structured Streaming (`estagios/stream.py`):
+  - Um **produtor** grava o arquivo em partes de 20 linhas numa pasta de
+    chegada temporária. Cada parte faz o papel de um lote de mensagens, com
+    mtime crescente (1 s por parte) para preservar a ordem de chegada.
+  - `readStream` da fonte `json` de arquivo, com **esquema explícito** e
+    `maxFilesPerTrigger=1`. A amostra gera **3 micro-batches**.
+  - `groupBy("event_type").count()` em modo **complete**, com trigger
+    **`availableNow`** e checkpoint próprio de cada execução.
+  - Sink **`foreachBatch`**: cada batch entrega a tabela acumulada, e a última
+    vira o CSV.
+  - O log mostra o acumulado de cada batch (`view`: 14 → 27 → 40).
+  - A ordenação por `event_type` é feita depois da query.
+- **Alternativas consideradas:**
+  - **Kafka** + Spark: é a arquitetura típica (o Kafka ingere e o Spark
+    processa), mas exige um broker, rede e o pacote `spark-sql-kafka`, que
+    não estão no container nem no `requirements.txt`.
+  - DStream (Spark Streaming antigo): API legada, sem modo complete nem
+    `availableNow`.
+  - Ler o arquivo direto, num micro-batch só (pasta-mãe com
+    `pathGlobFilter`): funciona, mas é um lote disfarçado de fluxo, sem
+    estado acumulado entre batches.
+  - `maxBytesPerTrigger`: testado, é ignorado pela fonte de arquivo no Spark
+    3.5.1 (gera 1 batch).
+  - Trigger `once`: consome tudo num batch só e ignora `maxFilesPerTrigger`.
+    `processingTime` não termina sozinho.
+  - Sinks: o de arquivo recusa o modo complete (só aceita append, porque não
+    reescreve arquivos), e o `memory` é feito para depuração.
+  - Modo `update`: entregaria por batch só as linhas alteradas, e o total
+    teria de ser remontado fora do Spark.
+- **Por que a escolha:**
+  - Testes no container (Spark 3.5.1, sem rede):
+    - `readStream` sem esquema falha ("Schema must be specified");
+    - a fonte de arquivo só aceita diretório ("basePath must be a
+      directory");
+    - agregação em append falha sem watermark.
+  - Por isso, o esquema é explícito, o produtor grava numa pasta e o modo é
+    complete.
+  - O que comprova o fluxo: a `StreamingQuery`, os `batchId` 0–2 com
+    `numInputRows` 20/20/20 e o estado que cresce entre batches. Testes
+    automáticos conferem isso e conferem que o acumulado do batch *k* é a
+    soma das partes 0..*k*, na ordem.
+  - O checkpoint é temporário por execução. Um teste mostra que, com o
+    checkpoint reaproveitado, a segunda execução lê **0** eventos e a saída
+    ficaria vazia.
+  - Não há janela nem watermark: a contagem é global, sem recorte de tempo,
+    e o estado tem uma linha por `event_type` (3). O watermark só serve para
+    fechar janelas e limpar estado, e o `ts` não é usado.
+  - **Dados sujos:** a amostra não tem linhas inválidas. No modo
+    PERMISSIVE, uma linha com JSON inválido, `event_type` nulo ou sem o
+    campo vira o grupo nulo. Ele sai do CSV ("contagem de eventos" = eventos
+    com tipo) e aparece no log como aviso, com a quantidade. O FAILFAST
+    perderia a contagem inteira por uma linha.
+  - Tempo medido: ~6,8 s por execução no container, dos quais ~2–5 s são da
+    JVM. Cada micro-batch extra custa ~0,25 s.
+- **Limitações e riscos:**
+  - O produtor copia o arquivo inteiro para a pasta de chegada: o I/O dobra,
+    e partes de 20 linhas gerariam 250 mil arquivos com os 5 M eventos em
+    escala (arquivos pequenos são caros para a fonte). Em escala, as partes
+    teriam de ser bem maiores.
+  - A ordem entre partes depende do mtime; dentro de uma parte, a ordem não
+    importa para a contagem.
+  - Um tipo fora do domínio (ex.: `click`) é contado como um tipo novo, sem
+    validação de domínio. A validação fica para a camada silver (B11).
+- **O que mudaria em outro cenário:**
+  - Com eventos chegando de verdade (site, app), eu usaria **Kafka** como
+    fonte, com `startingOffsets`, checkpoint persistente (para retomar sem
+    reler) e trigger contínuo (`processingTime`).
+  - Para contar por período (ex.: por hora), usaria `window` sobre o `ts`
+    com **watermark** para aceitar eventos atrasados e limpar o estado.
 
 ## NoSQL
 (mesmos campos)
