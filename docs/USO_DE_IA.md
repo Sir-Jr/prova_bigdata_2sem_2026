@@ -12,7 +12,7 @@
 
 ## Registro por bloco
 
-bloco 1 - Comecei a avaliação pedindo para que o meu agente (Claude) fizesse uma leitura dos arquivos do repositório para começar o planejamento da prova. No primeiro bloco eu foquei em desenvolver e preparar o ambiente com o planejamento.md e a arquitetura da prova, foi trabalhoso compreender alguns conceitos, precisei pesquisar e perguntar ao Claude para tirar algumas dúvidas sobre o fluxo do desenho do PNG, as perguntas foram boas e renderam conteúdo para processos futuros da prova como o DECISÕES.md. Essa etapa foi difícil, teve umas três rodadas de verificação e seguindo as sugestões do tutor de melhorias,  pois muitos conceitos ainda não compreendo, necessitando mais pesquisas e estudos.
+bloco 1 - Comecei a avaliação pedindo para que o meu agente (Claude) fizesse uma leitura dos arquivos do repositório para começar o planejamento da prova. No primeiro bloco eu foquei em desenvolver e preparar o ambiente com o planejamento.md e a arquitetura da prova, foi trabalhoso compreender alguns conceitos, precisei pesquisar e perguntar ao Claude para tirar algumas dúvidas sobre o fluxo do desenho do PNG, as perguntas foram boas e renderam conteúdo para processos futuros da prova como o DECISÕES.md. Essa etapa foi difícil, teve umas três rodadas de verificação e seguindo as sugestões do tutor de melhorias,  pois muitos conceitos ainda não compreendo, necessitando mais pesquisas e estudos.  Perguntas ao CLAUDE está em ia/2026-12-05_sessao-01.md.
 
 ## Limitações e cuidados
 
