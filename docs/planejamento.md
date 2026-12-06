@@ -106,9 +106,12 @@ ter borda grossa, e o desenho registra a evolução do projeto.
 ### Decisões de desenho
 
 1. **Quatro blocos, mostrando onde cada componente roda.** (1) a máquina local
-   (WSL), com a origem dos dados e as ferramentas de controle; (2) o container
-   Docker; (3) a AWS; (4) o consumo, dividido em local (4a) e nuvem (4b). O
-   fluxo segue de cima para baixo, da origem ao usuário.
+   (WSL), com a origem dos dados e as ferramentas de controle; (2) a AWS;
+   (3) o container Docker; (4) o consumo, dividido em local (4a) e nuvem (4b).
+   O fluxo segue de cima para baixo, da origem ao usuário. Os números só
+   identificam os blocos (as trilhas 2 e 3 são paralelas, não sequenciais) e
+   seguem a ordem de leitura do desenho: de cima para baixo, da esquerda para
+   a direita.
 2. **Fronteira de credenciais.** A máquina local é o único lugar com as
    credenciais temporárias do Learner Lab. O container roda sem rede e sem
    credenciais AWS e não envia nada para a nuvem. Tudo o que chega à AWS passa

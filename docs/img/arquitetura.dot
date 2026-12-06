@@ -47,9 +47,9 @@ digraph arquitetura {
         gerador -> escala   [label="--modo\nescala"];
     }
 
-    // =================================================================== 2. Container local
+    // =================================================================== 3. Container local
     subgraph cluster_local {
-        label="2. Processamento local — container Docker (Python 3.10 + JDK 17 + Spark 3.5.1)\nsem rede e sem credenciais AWS: não envia nada para a nuvem";
+        label="3. Processamento local — container Docker (Python 3.10 + JDK 17 + Spark 3.5.1)\nsem rede e sem credenciais AWS: não envia nada para a nuvem";
         style="rounded,filled"; fillcolor="#e8f1fb"; color="#4a7ab8"; fontsize=13;
 
         runsh    [label="./run.sh <estágio>\n--input --output\n(executa qualquer estágio)", fillcolor="#d0e2f7"];
@@ -98,9 +98,9 @@ digraph arquitetura {
         { rank=same; runsh; joblocal; }
     }
 
-    // =================================================================== 3. AWS
+    // =================================================================== 2. AWS
     subgraph cluster_aws {
-        label="3. AWS Academy Learner Lab — us-east-1\nrecursos temporários, removidos com terraform destroy";
+        label="2. AWS Academy Learner Lab — us-east-1\nrecursos temporários, removidos com terraform destroy";
         style="rounded,filled"; fillcolor="#fdf0e3"; color="#d9822b"; fontsize=13;
 
         labrole [label="IAM: LabRole (já existe)\nusada por ARN\nnenhuma role/policy criada", shape=note, fillcolor="#fbe0c3"];
