@@ -112,12 +112,63 @@
   - Se o enunciado permitisse bibliotecas extras: um framework HTTP para a API.
 
 ## wordcount
-- **Problema:**
-- **Escolha:**
+- **Problema:** contar as palavras dos títulos de produto (`titles.txt`: na
+  amostra, 10 títulos, 30 tokens e 14 palavras distintas) seguindo o
+  paradigma MapReduce com as etapas explícitas, num container sem Hadoop e
+  sem rede, e gravar `word,count` ordenado por `count` desc e `word` asc.
+- **Escolha:** MapReduce em Python puro (`estagios/wordcount.py`), com uma
+  função por etapa e os tipos que passam entre elas:
+  1. `dividir_em_splits`: splits de **linhas inteiras** (4 linhas por split;
+     3 splits na amostra);
+  2. `mapear`: uma tarefa por split, emitindo `(palavra, 1)` para cada token
+     de `str.split()`;
+  3. `combinar` (combiner): soma local dentro de cada split;
+  4. `embaralhar`: shuffle + sort, ordenando todos os pares por palavra e
+     agrupando os valores (como o *sort-merge* do Hadoop);
+  5. `reduzir`: **soma** os valores de cada palavra;
+  6. `ordenar_resultado`: etapa **posterior** ao MapReduce, com chave única
+     `(-count, word)`.
 - **Alternativas consideradas:**
+  - Spark RDD (`flatMap` + `reduceByKey`): resolveria em duas linhas, mas o
+    shuffle e o combiner ficariam escondidos no motor (o `reduceByKey` já
+    combina no lado do map), repetiria o tema do estágio `rdd` e gastaria
+    ~6 s subindo a JVM para 10 linhas.
+  - `mrjob` ou Hadoop Streaming: exigiriam bibliotecas ou um Hadoop fora do
+    `requirements.txt`.
+  - Maps em paralelo (`ProcessPoolExecutor`): mais fiel ao cluster, mas com
+    10 linhas o custo de criar processos supera o ganho, e a ordem dos
+    resultados teria de ser controlada.
+  - `collections.Counter` direto: correto, mas sem nenhuma etapa do
+    paradigma. Ele é usado só como **oráculo** independente nos testes.
 - **Por que a escolha:**
+  - Cada etapa é uma função testável isoladamente. Um teste de propriedade
+    (200 casos gerados, com e sem combiner, splits de 1 a 6 linhas) compara
+    o resultado com o `Counter`.
+  - Splits por linha reproduzem o efeito do `LineRecordReader` do Hadoop:
+    no HDFS o split é um intervalo de bytes e o leitor termina a linha que
+    cruza o limite do bloco; aqui nenhuma linha é cortada.
+  - O combiner é válido porque a soma é associativa e comutativa. Por isso
+    o reducer **soma** os valores (que chegam como somas parciais, ex.:
+    `[3, 1, 2]`) em vez de contá-los. Efeito medido na amostra: o map emite
+    **30 pares** e só **20** chegam ao shuffle (−33%); sem rede, esse
+    número é a medida do tráfego economizado, e aparece no log do estágio.
+  - A ordenação por `count` é feita depois do job porque o reducer entrega
+    as chaves por palavra. Num cluster, exigiria um segundo job (com `count`
+    como chave) ou um único reducer final.
 - **Limitações e riscos:**
-- **O que mudaria em outro cenário:**
+  - As tarefas de map rodam em sequência num só processo: o código segue o
+    paradigma, mas não distribui o trabalho de fato.
+  - O shuffle e a ordenação final mantêm todos os pares em memória; serve
+    para títulos de produtos, não para um corpus de GB.
+  - `word` crescente segue a ordem do Python (code point), não a alfabética
+    do português: maiúsculas vêm antes de minúsculas, e `é`/`ã` vêm depois
+    de `z`.
+  - Pela regra do contrato, pontuação e caixa fazem parte da palavra:
+    `tenis`, `Tenis` e `tenis,` são contadas separadamente.
+- **O que mudaria em outro cenário:** com o `titles.txt` em escala ou um
+  corpus grande, eu usaria Spark (ou Hadoop de fato), com o combiner
+  embutido do `reduceByKey` e a ordenação final distribuída
+  (`sortBy`), gravando a saída sem passar pelo driver.
 
 ## stream
 (mesmos campos)
