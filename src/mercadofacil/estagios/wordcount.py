@@ -49,6 +49,14 @@ CABECALHO = ("word", "count")
 # amostra, gera 3 splits e exercita o shuffle entre tarefas de map diferentes.
 LINHAS_POR_SPLIT = 4
 
+# O estágio sempre usa o combiner; o parâmetro existe para comparar nos testes.
+USAR_COMBINER = True
+
+# "utf-8-sig": igual a "utf-8" para arquivos sem BOM (como a amostra); se o
+# arquivo vier com BOM, a assinatura é descartada em vez de grudar na primeira
+# palavra ("\ufefftenis").
+CODIFICACAO = "utf-8-sig"
+
 Par = tuple[str, int]
 
 log = logging.getLogger("mercadofacil.wordcount")
@@ -197,13 +205,14 @@ def localizar_entrada(entrada: Path) -> Path:
 def executar(entrada: Path, saida: Path) -> None:
     """Ponto de entrada do estágio (chamado pela CLI)."""
     arquivo = localizar_entrada(entrada)
-    with arquivo.open(encoding="utf-8") as titulos:
-        contagens, metricas = contar_palavras(titulos)
+    with arquivo.open(encoding=CODIFICACAO) as titulos:
+        contagens, metricas = contar_palavras(titulos, usar_combiner=USAR_COMBINER)
 
     log.info(
-        "MapReduce: %d splits; o map emitiu %d pares; com o combiner, %d pares "
-        "chegaram ao shuffle; %d palavras distintas",
+        "MapReduce: %d splits; o map emitiu %d pares; %s, %d pares chegaram ao "
+        "shuffle; %d palavras distintas",
         metricas.splits, metricas.pares_emitidos_pelo_map,
+        "com o combiner" if USAR_COMBINER else "sem combiner",
         metricas.pares_no_shuffle, metricas.palavras_distintas,
     )
     escrever_csv(saida, CABECALHO, ordenar_resultado(contagens))

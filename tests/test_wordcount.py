@@ -145,6 +145,22 @@ def test_estagio_token_com_virgula_e_aspas_sobrevive_ao_csv(tmp_path: Path) -> N
     assert _ler_csv(destino) == [["word", "count"], ["tenis,", "2"], ['"mega"', "1"]]
 
 
+@pytest.mark.parametrize(
+    "conteudo",
+    [
+        "\ufefftenis acme\ntenis\n".encode("utf-8"),  # UTF-8 com BOM
+        b"tenis acme\r\ntenis\r\n",                    # quebras de linha do Windows
+    ],
+    ids=["bom", "crlf"],
+)
+def test_estagio_bom_e_crlf_nao_alteram_as_palavras(conteudo: bytes, tmp_path: Path) -> None:
+    origem = tmp_path / "titles.txt"
+    origem.write_bytes(conteudo)
+    destino = tmp_path / "wordcount.csv"
+    assert cli.main(["wordcount", "--input", str(origem), "--output", str(destino)]) == 0
+    assert _ler_csv(destino) == [["word", "count"], ["tenis", "2"], ["acme", "1"]]
+
+
 def test_estagio_arquivo_vazio_grava_so_cabecalho(tmp_path: Path) -> None:
     origem = tmp_path / "titles.txt"
     origem.write_text("", encoding="utf-8")

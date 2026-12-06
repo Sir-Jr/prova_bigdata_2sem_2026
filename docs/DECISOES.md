@@ -165,6 +165,10 @@
     de `z`.
   - Pela regra do contrato, pontuação e caixa fazem parte da palavra:
     `tenis`, `Tenis` e `tenis,` são contadas separadamente.
+  - A leitura usa `utf-8-sig`: um BOM no início do arquivo é descartado
+    (senão grudaria na primeira palavra); para arquivos sem BOM, como a
+    amostra, o resultado é idêntico ao de `utf-8`. Quebras `\r\n` também não
+    afetam as palavras. Outra codificação (ex.: Latin-1) falharia.
 - **O que mudaria em outro cenário:** com o `titles.txt` em escala ou um
   corpus grande, eu usaria Spark (ou Hadoop de fato), com o combiner
   embutido do `reduceByKey` e a ordenação final distribuída
