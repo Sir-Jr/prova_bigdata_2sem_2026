@@ -125,10 +125,12 @@ ter borda grossa, e o desenho registra a evolução do projeto.
    (uma seta só, até o grupo de estágios). Cada caixa de estágio mostra o
    contrato `← entrada → saída`; o `sql` lê um diretório.
 5. **Linhagem real entre os estágios.** `sql → dw → viz` passam arquivos de um
-   para o outro. O `pipeline` executa **seis** estágios (stream, nosql, rdd,
-   sql → dw, ml e nlp) e monta o `pipeline_summary.json` com 7 chaves. O
-   `wordcount` é avaliado isoladamente e o `viz` alimenta a API e os gráficos;
-   nenhum dos dois entra no resumo.
+   para o outro. O `pipeline` executa **sete** estágios (stream, nosql, rdd,
+   sql, dw, ml e nlp) e monta o `pipeline_summary.json` com 7 chaves. Os dois
+   números coincidem, mas não há correspondência um a um: o `sql` não gera
+   chave, mas alimenta o `dw`, que gera duas (`categorias_ranqueadas` e
+   `top_category`). O `wordcount` é avaliado isoladamente e o `viz` alimenta a
+   API e os gráficos; nenhum dos dois entra no resumo.
 6. **Entradas da API explícitas.** A API lê exatamente os 4 arquivos do
    contrato: `revenue_by_category.csv`, `top_categories.csv`,
    `dashboard_dataset.csv` e `pipeline_summary.json`.

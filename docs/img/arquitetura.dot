@@ -86,11 +86,11 @@ digraph arquitetura {
             dw  -> viz [label="top_\ncategories.csv"];
         }
 
-        pipeline [label="pipeline ← diretório bruto\nexecuta stream, nosql, rdd, sql → dw, ml, nlp\n→ pipeline_summary.json (7 chaves)\n(wordcount e viz não entram no resumo)", fillcolor="#d0e2f7"];
+        pipeline [label="pipeline ← diretório bruto\nexecuta 7 estágios: stream, nosql, rdd, sql, dw, ml, nlp\n→ pipeline_summary.json (7 chaves)\n(wordcount e viz não entram no resumo)", fillcolor="#d0e2f7"];
 
         runsh -> nosql    [style=dashed, color="#2b6cb0", lhead=cluster_estagios];
         runsh -> pipeline [style=dashed, color="#2b6cb0"];
-        pipeline -> nosql [style=dashed, color="#2b6cb0", lhead=cluster_estagios, label="executa 6 estágios\ne lê as saídas"];
+        pipeline -> nosql [style=dashed, color="#2b6cb0", lhead=cluster_estagios, label="executa 7 estágios\ne lê as saídas"];
 
         joblocal [label="job ETL — modo local\n(mesmo script do Glue)", fillcolor="#d0e2f7"];
         discomed [label="disco local\nsilver / quarentena / gold", shape=folder, fillcolor="#fff8dc"];
