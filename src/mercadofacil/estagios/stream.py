@@ -62,7 +62,9 @@ class Lote:
     """Um micro-batch: quantos eventos entraram e a contagem acumulada até ele."""
 
     batch_id: int
-    eventos_lidos: int
+    # None quando o progresso do batch já saiu do histórico do Spark
+    # (spark.sql.streaming.numRecentProgressUpdates, padrão 100).
+    eventos_lidos: int | None
     acumulado: dict[str | None, int]
 
 
@@ -100,6 +102,8 @@ def produzir_partes(arquivo: Path, pasta: Path, linhas_por_parte: int = LINHAS_P
     def gravar() -> None:
         nonlocal partes
         final = pasta / f"parte-{partes:05d}.jsonl"
+        # O ponto inicial importa: a fonte de arquivo do Spark ignora arquivos
+        # que começam com "." ou "_", então uma parte em gravação nunca é lida.
         temporario = pasta / f".{final.name}.tmp"
         temporario.write_bytes(b"".join(buffer))
         temporario.rename(final)
@@ -119,6 +123,17 @@ def produzir_partes(arquivo: Path, pasta: Path, linhas_por_parte: int = LINHAS_P
 
 
 # ------------------------------------------------------------------ consumidor
+def _tabela_acumulada(tabela: "DataFrame") -> dict[str | None, int]:
+    """Lê a tabela de um micro-batch (chamada dentro do ``foreachBatch``).
+
+    Modo complete: a tabela é o estado acumulado inteiro (uma linha por
+    ``event_type``), não só o que chegou neste batch, então o ``collect`` é
+    seguro. Uma exceção aqui interrompe a query e chega ao
+    ``awaitTermination`` como ``StreamingQueryException``.
+    """
+    return {linha["event_type"]: linha["count"] for linha in tabela.collect()}
+
+
 def consumir_fluxo(spark: "SparkSession", pasta: Path, checkpoint: Path) -> ResultadoFluxo:
     """Consome a pasta de chegada como fluxo e devolve a contagem acumulada."""
     eventos = (
@@ -131,11 +146,7 @@ def consumir_fluxo(spark: "SparkSession", pasta: Path, checkpoint: Path) -> Resu
     acumulados: list[tuple[int, dict[str | None, int]]] = []
 
     def ao_receber_lote(tabela: "DataFrame", batch_id: int) -> None:
-        # Modo complete: a tabela é o estado acumulado inteiro (uma linha por
-        # event_type), não só o que chegou neste batch. O collect é seguro.
-        acumulados.append(
-            (batch_id, {linha["event_type"]: linha["count"] for linha in tabela.collect()})
-        )
+        acumulados.append((batch_id, _tabela_acumulada(tabela)))
 
     query = (
         contagem.writeStream.queryName("contagem_eventos")
@@ -148,7 +159,7 @@ def consumir_fluxo(spark: "SparkSession", pasta: Path, checkpoint: Path) -> Resu
     query.awaitTermination()
 
     lidos = {p["batchId"]: p["numInputRows"] for p in query.recentProgress}
-    lotes = [Lote(bid, lidos.get(bid, 0), acc) for bid, acc in acumulados]
+    lotes = [Lote(bid, lidos.get(bid), acc) for bid, acc in acumulados]
 
     final: dict[str | None, int] = dict(acumulados[-1][1]) if acumulados else {}
     descartadas = final.pop(None, 0)
@@ -192,8 +203,10 @@ def executar(entrada: Path, saida: Path) -> None:
 
     for lote in resultado.lotes:
         log.info(
-            "micro-batch %d: %d eventos lidos; acumulado: %s",
-            lote.batch_id, lote.eventos_lidos, _formatar(lote.acumulado),
+            "micro-batch %d: %s eventos lidos; acumulado: %s",
+            lote.batch_id,
+            "n/d" if lote.eventos_lidos is None else lote.eventos_lidos,
+            _formatar(lote.acumulado),
         )
     if resultado.descartadas:
         log.warning(

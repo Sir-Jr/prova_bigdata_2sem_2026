@@ -136,6 +136,7 @@ def test_estagio_linhas_invalidas_ficam_fora_e_vao_para_o_log(
         '{"event_type": "view"}\n'
         '{"event_type": "view"}\n'
         '{"event_type": "click"}\n'      # tipo fora do domínio conhecido: é contado
+        '{"event_type": "view", "price": "abc"}\n'  # campo de tipo errado: só ele vira nulo
         "isto não é json\n"              # inválida
         "\n"                             # linha vazia: ignorada pelo leitor
         '{"event_type": null}\n'         # sem tipo
@@ -144,8 +145,25 @@ def test_estagio_linhas_invalidas_ficam_fora_e_vao_para_o_log(
     )
     with caplog.at_level(logging.WARNING, logger="mercadofacil.stream"):
         linhas = _rodar(origem, tmp_path)
-    assert linhas == [["event_type", "count"], ["click", "1"], ["view", "2"]]
+    assert linhas == [["event_type", "count"], ["click", "1"], ["view", "3"]]
     assert "3 linhas descartadas" in caplog.text
+
+
+def test_falha_dentro_do_fluxo_vira_codigo_1_sem_saida(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    def explode(tabela: object) -> dict:
+        raise RuntimeError("falha simulada no micro-batch")
+
+    # A função roda dentro do foreachBatch, no meio da query.
+    monkeypatch.setattr(stream, "_tabela_acumulada", explode)
+    destino = tmp_path / "event_counts.csv"
+    with caplog.at_level(logging.ERROR):
+        codigo = cli.main(["stream", "--input", str(EVENTOS), "--output", str(destino)])
+    assert codigo == 1
+    assert not destino.exists()
+    assert "StreamingQueryException" in caplog.text
+    assert "falha simulada no micro-batch" in caplog.text
 
 
 def test_estagio_arquivo_vazio_grava_so_cabecalho(tmp_path: Path) -> None:
