@@ -1341,10 +1341,13 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   montado em HCL (`jsonencode`), com Block Public Access, SSE-S3 e
   `BucketOwnerEnforced`, **cada um desligável por variável**; um
   `terraform_data` esvaziador (`aws s3 rm --recursive` no destroy) que o
-  Terraform destrói antes do bucket; reserva `bucket_via = "cli"` (bucket
-  criado e apagado pelo AWS CLI num `terraform_data`). Bucket sem
+  Terraform destrói antes do bucket; reserva `bucket_via = "cli"` em dois
+  `terraform_data`: um cria e apaga o bucket (recriado só se o **nome**
+  mudar) e outro aplica as garantias (reaplicado quando a lista muda, sem
+  destroy). Reserva `script_via = "cli"` para o upload do script. Bucket sem
   versionamento. Uma sonda (`sonda_lab.sh`) testa cada chamada antes do
-  apply.
+  apply, inclusive `HeadObject` e `GetObjectTagging`, que o `aws_s3_object`
+  faz a cada refresh (conferido no código do provider 5.31.0).
 - **Alternativas consideradas:** o `aws_s3_bucket` (bloqueado); o provider
   `awscc` (Cloud Control API: outro provider, fora do "aws fixado em
   5.31.0"); só o CLI por `local-exec` (o state não conhece o bucket, e o
@@ -1362,7 +1365,12 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   marcadores). Conferido sem AWS: `fmt`, `validate`, plan de fumaça nas duas
   trilhas (8 e 7 recursos), template gerado com e sem cada propriedade, e as
   validações do nome do bucket (13 nomes inválidos recusados, cada um pela
-  regra certa).
+  regra certa). Na revisão do B12, a reserva tinha criação e garantias num
+  recurso só: desligar uma garantia no meio da sessão substituía o recurso e
+  o `rb --force` apagava o bucket com o raw e as camadas. Reproduzido com um
+  `aws` falso no PATH (o 2º apply chamou `rb --force` e `create-bucket`);
+  depois da separação, o mesmo cenário só reaplica as duas garantias
+  restantes.
 - **Limitações e riscos:** **não sabemos se a SCP permite a stack**: só a
   sonda e o apply no B13 respondem. O esvaziador roda o AWS CLI no host do
   `destroy`. A política "só TLS" no bucket ficou de fora (mais uma chamada,
@@ -1375,7 +1383,8 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
 - **Problema:** comparar duas organizações da mesma tabela pelo volume
   escaneado e pelo tempo do Athena, explicando a diferença.
 - **Escolha:** a silver de eventos particionada por `ano_mes` × uma cópia sem
-  partição, **as duas gravadas pelo job** (`--copia-sem-particao`): mesmo
+  partição, **as duas gravadas pelo job** (`--copia-sem-particao`, passado só
+  na execução da comparação, não nos argumentos padrão): mesmo
   motor, Parquet snappy, mesmo número de arquivos (`repartition(k)`, k = nº
   de arquivos da particionada), `ano_mes` como coluna comum. Duas consultas
   (um mês × todo o período), 5 execuções cada, com o reaproveitamento de
@@ -1392,8 +1401,10 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   Parquet × JSON compararia formato, não organização.
 - **Limitações e riscos:** com ~1 GB de entrada, o tempo é dominado pela
   partida da consulta e varia entre execuções (daí a mediana); a diferença
-  relevante está nos bytes. A cópia custa mais uma escrita no job (entra nas
-  DPU-horas medidas). Resultados: **[B13]**.
+  relevante está nos bytes. A cópia custa mais uma escrita no job; por isso
+  ela não é padrão (com 1 TB por dia, regravaria a silver inteira todo dia
+  para uma comparação feita uma vez), e o custo da seção 2.4 usa a execução
+  sem ela. Resultados: **[B13]**.
 - **O que mudaria:** com consultas que filtram por outra coluna (ex.:
   `user_id`), a comparação seria partição × ordenação (`sortWithinPartitions`)
   para aproveitar as estatísticas min/max dos row groups.

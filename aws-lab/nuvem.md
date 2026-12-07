@@ -50,7 +50,8 @@ date; aws sts get-caller-identity          # evidência 1 (mascarar a conta)
 aws-lab/scripts/sonda_lab.sh mercadofacil-sonda-<RA>
 #    NEGADO em PutPublicAccessBlock / PutEncryptionConfiguration /
 #    PutBucketOwnershipControls → desligue a variável correspondente
-#    (bucket_bloquear_publico / bucket_criptografia / bucket_ownership).
+#    (bucket_bloquear_publico / bucket_criptografia / bucket_ownership);
+#    NEGADO em GetObjectTagging → script_via = "cli".
 
 # 6. variáveis: copie o exemplo e troque o ARN da LabRole e o nome do bucket
 cp aws-lab/infra/terraform.tfvars.example aws-lab/infra/terraform.tfvars
@@ -72,7 +73,8 @@ python3 aws-lab/scripts/athena.py consulta aws-lab/scripts/athena/gold_receita_p
 # 9. volume completo: gerar a escala (todos os formatos, seed 42) e enviar
 aws-lab/scripts/gerar_escala.sh              # aws-lab/data/escala, ~1 GB
 aws-lab/scripts/enviar_raw.sh aws-lab/data/escala   # evidência 3 (--summarize)
-aws-lab/scripts/executar_glue.sh             # evidência 4
+aws-lab/scripts/executar_glue.sh             # evidência 4; DPU-horas do custo (sem a cópia)
+aws-lab/scripts/executar_glue.sh --comparacao   # mesma execução + silver sem partição em analise/
 aws-lab/scripts/executar_crawlers.sh
 python3 aws-lab/scripts/athena.py consulta aws-lab/scripts/athena/gold_receita_por_categoria.sql  # evidência 5
 python3 aws-lab/scripts/athena.py consulta aws-lab/scripts/athena/gold_receita_mensal.sql
@@ -139,7 +141,10 @@ Capacidade (ajuda do AWS CLI, `aws glue get-job-run help`): G.1X = 1 DPU
   G.2X dobra a DPU por worker e se justifica com spill para disco, que se
   confere nas métricas do job **[B13]**.
 - **Trava de custo:** `timeout` de 30 min, `max_retries = 0`,
-  `max_concurrent_runs = 1`.
+  `max_concurrent_runs = 1`. A cópia sem partição da seção 3 **não** é
+  argumento padrão do job: só a execução da comparação a pede
+  (`executar_glue.sh --comparacao`), e as DPU-horas do custo vêm da execução
+  sem ela.
 - **Para 1 TB:** a escolha muda (seção 2.4): mais workers para caber na janela
   do lote, e G.2X se a deduplicação de produtos com 1 TB passar a fazer spill.
 
@@ -149,6 +154,7 @@ Capacidade (ajuda do AWS CLI, `aws glue get-job-run help`): G.1X = 1 DPU
 |---|---:|---:|---:|---:|
 | reduzido sujo (100.000 eventos) | [B13] | [B13] | 2 × 1 | [B13] |
 | escala (5.000.000 eventos) | 654 MB | [B13] | 2 × 1 | [B13] |
+| escala com `--comparacao` (só para a seção 3; fora do custo) | 654 MB | [B13] | 2 × 1 | [B13] |
 
 DPU-horas = `ExecutionTime` × workers × DPU por worker / 3600 (o
 `executar_glue.sh` imprime a conta). Também se anotam: tamanho da silver e da
@@ -211,7 +217,7 @@ medições. Hipóteses que as medições vão confirmar ou derrubar:
 |---|---|---|
 | Local | `silver/events/` | `analise/events_sem_particao/` |
 | Organização | particionada por `ano_mes` (pastas `ano_mes=AAAA-MM/`) | sem partição; `ano_mes` é coluna comum |
-| Quem grava | o job, `partitionBy("ano_mes")` | o job (`--copia-sem-particao`), relendo a silver gravada |
+| Quem grava | o job, `partitionBy("ano_mes")` | o job, só na execução com `--comparacao` (`--copia-sem-particao`), relendo a silver gravada |
 | Formato e compressão | Parquet, snappy (padrão do Spark) | igual |
 | Nº de arquivos | k (um por partição) | k, com `repartition(k)`: as linhas de cada mês ficam espalhadas nos k arquivos |
 
@@ -318,7 +324,8 @@ Glue.
 | Restrição | Contorno | Onde |
 |---|---|---|
 | `aws_s3_bucket` bloqueado por SCP | bucket criado por uma **stack do CloudFormation** (`aws_cloudformation_stack` com `AWS::S3::Bucket`): o Terraform guarda a stack no state e o `destroy` apaga a stack e o bucket. Reserva: `bucket_via = "cli"` (`aws s3api` por `local-exec`) | `aws-lab/infra/s3.tf`; justificativa em `docs/DECISOES.md` |
-| Cada propriedade do bucket é uma chamada de API que a SCP pode negar | BPA, SSE-S3 e Ownership declarados, **cada um desligável** por variável; a sonda testa cada chamada antes do apply. Desligados na execução: **[B13]** | `variables.tf`, `sonda_lab.sh` |
+| Cada propriedade do bucket é uma chamada de API que a SCP pode negar | BPA, SSE-S3 e Ownership declarados, **cada um desligável** por variável; a sonda testa cada chamada antes do apply. Na reserva por CLI, criar o bucket e aplicar as garantias são recursos separados: desligar uma garantia só reaplica os comandos e não recria (nem apaga) o bucket. Desligados na execução: **[B13]** | `variables.tf`, `s3.tf`, `sonda_lab.sh` |
+| O `aws_s3_object` relê o objeto a cada refresh com `HeadObject` e `GetObjectTagging` (provider 5.31.0, `ObjectListTags` em `internal/service/s3/tags.go`), que a SCP pode negar | a sonda testa as duas leituras; reserva `script_via = "cli"` (upload pelo AWS CLI, refeito quando o MD5 do script muda) | `s3.tf`, `sonda_lab.sh` |
 | Bucket com objetos não é apagado | `terraform_data` esvaziador (`aws s3 rm --recursive` no destroy), destruído antes do bucket | `s3.tf` |
 | Não se criam roles nem policies | job e crawlers usam a `LabRole` por ARN (variável) | `glue.tf` |
 | Tags propagadas pela stack seriam mais uma chamada (`PutBucketTagging`) | sem `default_tags` | `versions.tf` |
