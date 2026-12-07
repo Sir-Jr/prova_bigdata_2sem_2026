@@ -138,6 +138,15 @@ cru com o léxico, sem normalizar (ver a seção NLP).
     outro patch do Python 3.10 ou do JDK 17.
   - Root no container amplia o impacto de um código malicioso; aceitável
     porque a imagem só executa este código, sem rede.
+  - **Estágios com Spark não rodam com `--user <uid>` de um UID fora do
+    `/etc/passwd` da imagem** (medido no B9). Primeiro falha o Ivy
+    (`basedir must be absolute: ?/.ivy2/local`); contornado com
+    `spark.jars.ivy`, falha em seguida o login do Hadoop (`invalid null input:
+    name`), porque o `UnixLoginModule` da JVM roda antes de o Hadoop ler o
+    `HADOOP_USER_NAME`. A correção exigiria mexer no `Dockerfile` (nss_wrapper
+    ou `/etc/passwd` gravável); não foi feita porque o corretor executa como
+    root, caso em que tudo funciona. Os comandos documentados com `--user`
+    só rodam o gerador, sem Spark.
 - **O que mudaria em outro cenário:**
   - Em produção: fixar a imagem por digest e usar usuário sem privilégios.
   - Com saídas grandes: gravar pelo Spark e só então consolidar o arquivo.
@@ -909,7 +918,91 @@ cru com o léxico, sem normalizar (ver a seção NLP).
   da gold, e não de PNG gerados uma vez.
 
 ## pipeline integrado
-(mesmos campos)
+- **Problema:** a partir do diretório bruto da amostra, executar os estágios
+  anteriores e gravar o `pipeline_summary.json` com exatamente 7 chaves; a
+  falha de um estágio não pode gerar um resumo que pareça válido.
+- **Escolha:** `estagios/pipeline.py` chama, **no mesmo processo**, o
+  `executar` de 7 estágios (pelo `estagios.carregar`, o mesmo caminho da
+  CLI), grava as saídas num diretório temporário e **deriva as 7 chaves dos
+  arquivos** gravados. Cada estágio Spark abre e encerra a sua sessão, como
+  quando roda isolado.
+  - **Ordem:** `nosql → nlp → ml → stream → rdd → sql → dw`. Critério:
+    falhar cedo e barato. Antes de executar qualquer estágio, o pipeline
+    confere os 6 arquivos de entrada (`localizar_entrada` de cada estágio e
+    os dois parquet do `sql`); depois rodam os estágios sem JVM (segundos) e
+    por fim os 4 com Spark, em sequência. A única dependência de dados é
+    `sql → dw`: o `dw` recebe o arquivo gravado pelo `sql`. A ordem das
+    chaves no arquivo não conta: o `escrever_json` ordena as chaves.
+  - **Regras de derivação** (leitura com `csv.DictReader`, que não conta o
+    cabeçalho e ignora linha vazia; codificação `utf-8-sig`):
+
+    | Chave | Arquivo | Regra |
+    |---|---|---|
+    | `event_counts` | saída do `stream` | `{event_type: int(count)}` |
+    | `products_por_categoria` | saída do `nosql` | o objeto JSON como está |
+    | `usuarios_com_receita` | `revenue_by_user.csv` (`rdd`) | nº de linhas de dados, sem o cabeçalho |
+    | `categorias_ranqueadas` | `top_categories.csv` (`dw`) | `category` em ordem de `int(rank)` (o `dw` usa `ROW_NUMBER`, sem empate) |
+    | `top_category` | idem | a primeira da lista; `null` se a lista for vazia |
+    | `ml_accuracy` | saída do `ml` | `float(accuracy)`, o valor do JSON como está (já com 4 casas) |
+    | `sentiment_counts` | saída do `nlp` | contagem da coluna `sentiment`, partindo de `{"neg": 0, "neu": 0, "pos": 0}`; rótulo fora dos três é erro |
+
+  - **Falha:** o pipeline registra qual estágio quebrou e em quanto tempo,
+    e relança a exceção; a CLI devolve `1`. Nenhum arquivo é gravado: o
+    resumo só é escrito depois dos 7 estágios, e a escrita é atômica. O
+    diretório temporário pertence ao pipeline (`TemporaryDirectory`) e é
+    apagado também na falha.
+  - **Registro:** log INFO por estágio (início, duração, status) e o tempo
+    total; nenhum arquivo além do `--output`.
+- **Alternativas consideradas:**
+  - **Subprocesso `run.sh` por estágio:** isolamento total, mas uma JVM por
+    estágio Spark (a primeira sessão leva ~6 s no container) e mais 3
+    interpretadores Python.
+  - **Uma SparkSession compartilhada** (`sessao_spark` reentrante, com
+    contador de aninhamento). Medido no container, sobre a amostra: no
+    mesmo processo, a 1ª sessão leva 5,95 s (inclui subir a JVM); as
+    seguintes, depois de um `stop()`, 0,27–0,29 s, mais ~0,3 s do `stop()`.
+    Os 4 estágios Spark levaram 14,3–15,7 s recriando a sessão e
+    12,3–12,8 s com uma sessão de fora (2 rodadas cada): ganho de ~2–3 s.
+    Não compensa o custo: um contador que precisa sobreviver a exceções, o
+    `appName` e as `.config` ignorados na sessão reaproveitada e views
+    temporárias que ficariam registradas entre estágios.
+  - **Refatorar os estágios para devolver valores** em vez de ler arquivos:
+    o resumo poderia divergir da saída isolada, e o enunciado define
+    `usuarios_com_receita` pelo arquivo.
+  - **Continuar depois de uma falha** e gravar um resumo parcial com `null`:
+    viola "exatamente estas chaves" e parece um resultado válido.
+  - **Guardar as saídas intermediárias** ao lado do `--output`: o contrato
+    é um arquivo; outros arquivos sujariam o diretório de quem chama.
+- **Por que a escolha:** reaproveita o código avaliado de cada estágio sem
+  alterá-lo; cada estágio roda dentro do pipeline exatamente como roda
+  isolado (inclusive a própria sessão Spark, então não há estado vazando
+  entre estágios); a falha é rápida quando falta um arquivo.
+  - **Medido no container** (`./run.sh pipeline`, amostra, sem rede): 7
+    estágios em 14,5 s, dos quais 14,5 s nos 4 com Spark (stream 7,0 s,
+    com a subida da JVM); o resumo sai com `top_category = livros` e
+    `ml_accuracy = 0.9444`, iguais às saídas isoladas. Com um arquivo
+    faltando, código 1 antes de qualquer estágio; com o `events.parquet`
+    corrompido, o log aponta `estágio 'sql' falhou`, código 1, sem arquivo
+    e sem sobra do diretório temporário.
+  - **Testes:** 23 com estágios falsos (`test_pipeline.py`, ~1,5 s: ordem,
+    `dw` lendo o arquivo do `sql`, as 7 chaves e os tipos com `type(...)
+    is`, `null` sem categoria, falha no meio, estágio que não grava, cada
+    um dos 6 arquivos faltando, saídas inesperadas) e 9 de ponta a ponta
+    (`test_pipeline_ponta_a_ponta.py`, ~23 s), que comparam o resumo com
+    cada estágio rodado isolado pela CLI, lendo as saídas com pandas, sem
+    as funções de derivação do pipeline. Cinco mutações conferidas, todas
+    detectadas: `rank` ordenado como texto, leitura sem `utf-8-sig`,
+    `neu` ausente, sem a conferência prévia e continuar após a falha.
+- **Limitações e riscos:**
+  - Sem paralelismo entre estágios independentes (o `nlp` e o `stream`
+    poderiam rodar juntos); na amostra, o ganho seria de segundos.
+  - Se um estágio mudar o formato da sua saída, a derivação quebra; os
+    testes de equivalência pegam isso.
+  - O pipeline não executa o `wordcount` nem o `viz` (nenhum gera chave).
+- **O que mudaria em outro cenário:** num pipeline de produção, os estágios
+  seriam tarefas de um orquestrador (Airflow, Step Functions), com novas
+  tentativas e saídas intermediárias persistidas para reprocessar só o que
+  falhou.
 
 ## api
 (mesmos campos)
