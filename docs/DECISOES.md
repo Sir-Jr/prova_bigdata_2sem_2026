@@ -31,6 +31,28 @@
 
 ---
 
+## Regras de dados sujos (comuns aos estágios)
+Uma linha ou um campo ruim nunca some em silêncio: o que fica fora da saída
+aparece no log como aviso, com a quantidade e o motivo. As regras são as
+mesmas em todos os estágios, e as de normalização ficam num lugar só
+(`src/mercadofacil/normalizacao.py`).
+
+| Situação | Regra | Onde vale |
+|---|---|---|
+| Registro sem chave válida (JSON quebrado, sem `product_id` / `user_id` válido) | Descartado, com contagem no log: sem chave, não há a quem atribuí-lo | `nosql`, `rdd` |
+| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra) | `stream`, `nosql`, `rdd`, `sql` |
+| Preço nulo numa soma | Não soma (semântica do `SUM` do SQL); se todos forem nulos, a soma é `NULL` e a linha sai da saída, com aviso | `rdd`, `sql` |
+| Campo de agrupamento nulo ou vazio (`event_type`, `category`) | Fica fora da saída, com aviso | `nosql`, `sql`; no `stream`, só o nulo (**pendência**: hoje o `event_type` vazio é contado como a categoria `""`) |
+| Chave duplicada (`product_id` no catálogo) | Fica o primeiro registro, com aviso | `nosql`, `sql` |
+| Identificador em texto (`"2000"`) | Normalizado para inteiro; `"2000.5"`, `"2000.0"` e `true` são inválidos | `nosql`, `rdd` |
+| Preço em texto (`"99.90"`) | Normalizado para float se for literal decimal; `"1_000"`, `"nan"` e `"inf"` são inválidos | `nosql`, `rdd` |
+| Linha vazia no JSONL | Ignorada: não é um registro | `stream`, `rdd` |
+
+A padronização de texto (caixa, espaços, acentos) e a quarentena com motivo
+por linha ficam para a camada silver (B11).
+
+---
+
 ## Ambiente
 - **Problema:** a correção constrói a imagem a partir do `Dockerfile`, sem
   alterá-lo, e executa `./run.sh` **sem rede e sem credenciais AWS**. O
@@ -382,10 +404,133 @@
   validação de esquema (`$jsonSchema`) no lugar da normalização em Python.
 
 ## RDD
-(mesmos campos)
+- **Problema:** somar o `price` das compras de cada usuário a partir do
+  `events.jsonl` (60 eventos na amostra; 5 M eventos e 624 MiB em escala,
+  com 500.338 compras de só **50 usuários**), usando a API de baixo nível
+  do Spark, com transformações e ações explícitas.
+- **Escolha:** cadeia de RDD, sem DataFrame:
+  `textFile → map(interpretar_linha) → filter(é compra) → map((user_id, price))
+  → reduceByKey(somar_ignorando_nulos) → sortByKey(numPartitions=1) → collect`.
+  - A linhagem (`toDebugString`) vai para o log antes da ação e mostra o
+    `ShuffledRDD` criado pelo `reduceByKey`.
+  - A soma é em `float`, e o arredondamento acontece uma vez, na saída
+    (`formatar_2casas`, o `f"{x:.2f}"` do contrato).
+  - Acumuladores do Spark contam as linhas sujas durante a própria ação,
+    sem uma segunda leitura do arquivo.
+- **Alternativas consideradas:**
+  - `groupByKey` + soma: mesmo resultado, mas manda **todos** os preços
+    pelo shuffle (500.338 pares em escala) e monta a lista de cada usuário
+    na memória antes de somar.
+  - `sortByKey()` padrão: **não é totalmente lazy**. Medido com o
+    `statusTracker`: dispara **2 jobs** já na chamada, para amostrar as
+    faixas de chave. Com `numPartitions=1`, a cadeia dispara **0 jobs**
+    até o `collect` e **1 job** nele (há teste para isso).
+  - Ordenar no Python depois do `collect`: funcionaria, mas tiraria do RDD
+    uma etapa que o Spark faz.
+  - `Decimal` na soma: exato, mas sem ganho aqui (ver "Por que").
+  - DataFrame ou `spark.read.json`: proibidos pelo contrato.
+- **Por que a escolha:**
+  - `reduceByKey` soma dentro de cada partição **antes** do shuffle: é o
+    combiner do `wordcount` (B3), e vale pelo mesmo motivo (a soma é
+    associativa e comutativa). Em escala, pelo shuffle passam no máximo
+    20 partições × 50 usuários = 1.000 pares, contra 500.338 do
+    `groupByKey`. **Medição honesta:** em modo local, com os dados em
+    cache, os dois levaram o mesmo tempo (1,5 s × 1,4 s); o ganho está no
+    volume que, num cluster, atravessaria a rede.
+  - `collect` é seguro: só o resultado agregado vem ao driver (6 linhas na
+    amostra, 50 em escala).
+  - O `user_id` é inteiro na chave, então o `sortByKey` ordena
+    numericamente (999 antes de 1000; em texto seria o contrário).
+  - Preços têm 2 casas (o gerador faz `round(..., 2)`), então o erro da soma
+    em float (~1e-10) não chega a 0,005 e não muda o valor com 2 casas.
+    Teste: `0.1 + 0.2` sai `0.30`.
+  - Dados sujos: as regras da seção "Regras de dados sujos". Compra sem
+    `user_id` válido é descartada; compra com preço nulo ou inválido
+    continua compra, mas não soma (`somar_ignorando_nulos` tem a semântica
+    do `SUM`); usuário só com compras sem preço sai da saída, com aviso.
+    `"Purchase"` (outra caixa) não é compra.
+  - Tempo medido no container: ~5 s na amostra (quase tudo é a subida da
+    JVM) e **11 s** em escala (5 M eventos, 20 partições).
+  - Testes: 21, incluindo a comparação com um oráculo em pandas, o teste
+    de lazy evaluation, a leitura do código-fonte (nenhuma API de
+    DataFrame ou SQL) e duas execuções com saída idêntica byte a byte.
+- **Limitações e riscos:**
+  - Os acumuladores podem contar em dobro se uma tarefa for reexecutada
+    (falha de executor); em modo local, sem falhas, a contagem é exata.
+    Eles só alimentam o log, nunca a receita.
+  - `numPartitions=1` no `sortByKey` concentra a saída numa partição. Com
+    milhões de usuários, o `collect` também deixaria de ser seguro, e a
+    saída teria de ser gravada pelos executores (`saveAsTextFile`).
+  - Os workers Python importam as funções deste pacote pelo nome. Por isso
+    `spark.py` põe a pasta `src/` no `PYTHONPATH` antes de criar a sessão
+    (o `run.sh` já o fazia; o pytest, não).
+- **O que mudaria em outro cenário:** num cluster com muitos usuários,
+  `sortByKey` com várias partições e `saveAsTextFile` no lugar do
+  `collect`; e, sem a exigência do contrato, um DataFrame, que o Catalyst
+  otimizaria sozinho.
 
 ## SQL
-(mesmos campos)
+- **Problema:** somar o `price` das compras por categoria, juntando
+  `events.parquet` (60 eventos na amostra) e `products.parquet` (10
+  produtos) por `product_id`, com a API estruturada do Spark e a agregação
+  **em SQL**. A saída alimenta o `dw` (B8).
+- **Escolha:** `spark.read.parquet` dos dois arquivos →
+  `createOrReplaceTempView("events" / "products")` → uma consulta
+  `spark.sql`, guardada como constante no topo do módulo
+  (`CONSULTA_RECEITA_POR_CATEGORIA`):
+  `JOIN` por `product_id`, `WHERE event_type = 'purchase'`, `GROUP BY
+  category`, `SUM(price)`, `HAVING SUM(price) IS NOT NULL` e
+  `ORDER BY category`. A API de DataFrame aparece só na leitura.
+- **Alternativas consideradas:**
+  - `groupBy().agg()` na API de DataFrame: o contrato pede SQL. Um teste lê
+    a árvore sintática do módulo e recusa `groupBy`, `agg`, `join`,
+    `orderBy`, `sum`, `where` e `filter` em DataFrame.
+  - `LEFT JOIN` com uma categoria "desconhecida" no CSV: o contrato agrupa
+    por `products.category`; uma categoria inventada passaria para o `dw`.
+    Compras de produto fora do catálogo ficam fora, mas são contadas no
+    log por uma consulta de diagnóstico, também em SQL.
+  - `ROUND(SUM(price), 2)` no SQL: o `ROUND` do Spark é *half-up* e o
+    `f"{x:.2f}"` do contrato é *half-even*; arredondar em dois lugares
+    abriria espaço para divergência. O arredondamento fica só no
+    `formatar_2casas`.
+  - Ignorar duplicatas no catálogo: um `product_id` repetido duplicaria a
+    receita no join, sem nenhum aviso.
+- **Por que a escolha:**
+  - **Duplicata no catálogo:** uma CTE (`produtos_unicos`) mantém a
+    primeira linha do arquivo com `ROW_NUMBER() OVER (PARTITION BY
+    product_id ORDER BY _ordem)`, como a chave duplicada do `nosql`. A
+    `_ordem` vem do `monotonically_increasing_id`, que cresce com a
+    partição e com a linha.
+  - **Join:** o `EXPLAIN` da consulta (também em SQL) mostra um
+    `BroadcastHashJoin`: o catálogo é pequeno (4 KB na amostra) e vai
+    inteiro para cada executor, sem shuffle do lado dos eventos. O log
+    registra a estratégia escolhida.
+  - **Ordem:** o `ORDER BY` de texto do Spark compara bytes UTF-8, a mesma
+    ordem de code point do `sorted()` do Python (`Zeta` < `moda` <
+    `ágape`). Há teste com essas três categorias.
+  - **Dados sujos:** as regras da seção "Regras de dados sujos": categoria
+    nula ou vazia fica fora; preço nulo não soma; categoria só com
+    compras sem preço sai pelo `HAVING`; tudo com aviso no log.
+  - **Consistência entre estágios:** na amostra, todo produto comprado está
+    no catálogo, então a receita total do `sql` (1.816,26) é igual à do
+    `rdd`. Há teste para isso.
+  - Tempo medido no container: ~8 s na amostra (subida da JVM, leitura dos
+    parquet e três consultas: `EXPLAIN`, receita e diagnóstico).
+  - Testes: 8, incluindo o oráculo em pandas e um catálogo sujo com
+    duplicata, órfão, categoria nula e vazia e preços nulos.
+- **Limitações e riscos:**
+  - A consulta de diagnóstico relê os dados: em escala, é uma segunda
+    passada só para o log.
+  - A primeira linha do arquivo depende da ordem de leitura do parquet;
+    com vários arquivos de catálogo, "a primeira" deixaria de ter sentido.
+  - A entrada precisa ser um diretório (contrato); um arquivo devolve
+    código 1 com mensagem.
+  - Não medi o estágio em escala: o `events.parquet` em escala não foi
+    gerado (só o `events.jsonl`, no B3).
+- **O que mudaria em outro cenário:** com um catálogo grande, o join
+  deixaria de ser broadcast (o limite padrão é 10 MB) e viraria
+  `SortMergeJoin`, com shuffle dos dois lados; a deduplicação passaria
+  para a camada silver, e a consulta leria o catálogo já limpo.
 
 ## ML
 (mesmos campos)
