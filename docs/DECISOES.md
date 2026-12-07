@@ -40,10 +40,10 @@ mesmas em todos os estágios, e as de normalização ficam num lugar só
 | Situação | Regra | Onde vale |
 |---|---|---|
 | Registro sem chave válida (JSON quebrado, sem `product_id` / `user_id` / `review_id` válido) | Descartado, com contagem no log: sem chave, não há a quem atribuí-lo | `nosql`, `rdd`, `nlp`; no `sql`, produto sem `product_id` não casa com nenhuma compra (aviso no log). No `nlp`, o `review_id` é texto (`"rev-…"`): número, booleano, nulo e texto vazio ou só de espaços são chave inválida. O número **não** é convertido: `5` viraria `"5"`, ficaria antes de `"rev-…"` e colidiria com um `"5"` |
-| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST`. No `ml`, feature nula, infinita, booleana ou em texto não numérico vira `NaN` e a linha continua (a árvore aceita `NaN`). No `nlp`, `text` ausente, nulo ou que não é texto vira texto vazio: a review continua, com `0` tokens e `neu`, e o log conta cada caso em separado (na saída, ela fica igual a um `""` legítimo) No `dw` e no `viz`, `revenue` vazio ou inválido tira a linha do ranking (sem valor não há posição), com aviso; o `0.00` é receita conhecida e entra | `stream`, `nosql`, `rdd`, `sql`, `ml`, `nlp`, `dw`, `viz` |
+| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST`. No `ml`, feature nula, infinita, booleana ou em texto não numérico vira `NaN` e a linha continua (a árvore aceita `NaN`). No `nlp`, `text` ausente, nulo ou que não é texto vira texto vazio: a review continua, com `0` tokens e `neu`, e o log conta cada caso em separado (na saída, ela fica igual a um `""` legítimo). No `dw` e no `viz`, `revenue` vazio ou inválido tira a linha do ranking (sem valor não há posição), com aviso; o `0.00` é receita conhecida e entra | `stream`, `nosql`, `rdd`, `sql`, `ml`, `nlp`, `dw`, `viz` |
 | Preço nulo numa soma | Não soma (semântica do `SUM` do SQL). Se todas as compras de um usuário ou de uma categoria estiverem sem preço, a linha **continua** na saída com a receita **conhecida**, `0.00`, e o log avisa: o contrato define quem entra ("ao menos uma compra") | `rdd`, `sql` |
 | Campo de agrupamento nulo ou vazio (`event_type`, `category`) | Fica fora da saída, com aviso | `stream` (`NULLIF(event_type, '')`), `nosql`, `sql`, `dw`, `viz` (`category` vazia) |
-| Chave duplicada (`product_id` no catálogo, `review_id`) | Fica o primeiro registro, com aviso | `nosql`, `sql`, `nlp`. **Exceção:** no `ml`, `event_id` repetido é **mantido**, com aviso (deduplicar mudaria a divisão treino/teste). **Exceção:** no `dw`, `category` repetida em `revenue_by_category.csv` tem as receitas **somadas** (a receita é aditiva; duas linhas são lidas como somas parciais), com aviso. No `viz`, cada linha é uma posição do ranking: fica a primeira |
+| Chave duplicada (`product_id` no catálogo, `review_id`) | Fica o primeiro registro, com aviso | `nosql`, `sql`, `nlp`. **Exceção:** no `ml`, `event_id` repetido é **mantido**, com aviso (deduplicar mudaria a divisão treino/teste). **Exceção:** no `dw`, `category` repetida em `revenue_by_category.csv` tem as receitas **somadas** (a receita é aditiva; duas linhas são lidas como somas parciais), com aviso. No `viz`, cada linha é uma posição do ranking: fica a de menor `rank` (no empate, a primeira do arquivo) |
 | Identificador em texto (`"2000"`) | Normalizado para inteiro; `"2000.5"`, `"2000.0"` e `true` são inválidos | `nosql`, `rdd` |
 | Preço em texto (`"99.90"`) | Normalizado para float se for literal decimal; `"1_000"`, `"nan"` e `"inf"` são inválidos | `nosql`, `rdd`; no `ml`, a mesma regra vale para as três features; no `dw` e no `viz`, a mesma regra vale para `revenue` |
 | Rótulo do `ml` (`converteu`) nulo ou fora de {0, 1} | **O estágio falha** (código 1), com a contagem na mensagem. `"1"` e `1.0` viram `1`; `true`, `3` e `"sim"` são inválidos. Não há como descartar nem corrigir a linha sem mudar a divisão | `ml` |
@@ -883,13 +883,16 @@ cru com o léxico, sem normalizar (ver a seção NLP).
   - **Arredondamento linha a linha:** na amostra, os `pct_share` somam
     **100,01** (48,76 + 37,42 + 13,83), e em escala 100,00. O log registra a
     soma.
-  - **Categoria repetida no `viz` fica a primeira** (e não somada, como no
-    `dw`): aqui cada linha é uma posição do ranking, e a repetida já está
-    contada.
+  - **Categoria repetida no `viz` fica a de menor `rank`** (e não somada,
+    como no `dw`): aqui cada linha é uma posição do ranking, e somar contaria
+    a receita duas vezes. O estágio ordena por `rank` antes de deduplicar,
+    então o resultado não depende da ordem das linhas no arquivo (na
+    primeira versão, ficava a primeira linha do arquivo; corrigido na
+    revisão do B8).
   - **Gráficos reproduzíveis:** duas gerações seguidas deram PNG com o
     mesmo sha256. O `dados_graficos.csv` versionado (12 números) permite
     regerar sem os dados em escala.
-  - **Testes (8):** oráculo com `Decimal` (outro mecanismo) na amostra;
+  - **Testes (9):** oráculo com `Decimal` (outro mecanismo) na amostra;
     entrada em diretório e ordem por `rank`; a soma 99,99 com três receitas
     iguais; soma zero e negativa; negativa com soma positiva; dados sujos
     com BOM; só cabeçalho e cabeçalho errado. Duas mutações conferidas,

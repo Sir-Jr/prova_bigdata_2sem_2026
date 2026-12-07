@@ -62,8 +62,9 @@ def carregar(linhas: Iterable[list[str]], contadores: Contadores | None = None) 
     """Valida o Top-5 com as regras do ``dw``, exceto a de categoria repetida.
 
     Aqui cada linha é uma **posição** do ranking, e não uma soma parcial:
-    uma categoria repetida já está contada na primeira posição. Somar
-    contaria a receita duas vezes; fica a primeira ocorrência, com aviso.
+    somar contaria a receita duas vezes. De uma categoria repetida fica a
+    **melhor posição** (menor ``rank``; no empate, a primeira do arquivo),
+    com aviso, qualquer que seja a ordem das linhas no arquivo.
     """
     contadores = contadores if contadores is not None else Contadores()
     iterador = iter(linhas)
@@ -72,8 +73,7 @@ def carregar(linhas: Iterable[list[str]], contadores: Contadores | None = None) 
         raise EntradaInvalida(
             f"cabeçalho {cabecalho!r}; o esperado é {','.join(CABECALHO_ENTRADA)}"
         )
-    vistas: set[str] = set()
-    posicoes: list[Posicao] = []
+    validas: list[Posicao] = []
     for linha in iterador:
         if not linha:
             continue
@@ -96,12 +96,18 @@ def carregar(linhas: Iterable[list[str]], contadores: Contadores | None = None) 
         except ValorInvalido:
             contadores.rank_invalido += 1
             continue
-        if categoria in vistas:
+        validas.append(Posicao(categoria, receita, rank))
+    # Ordena antes de deduplicar: a sobrevivente é a de melhor posição, e não
+    # a que aparece antes no arquivo. O sort é estável (empate: ordem do arquivo).
+    validas.sort(key=lambda p: (p.rank, p.category))
+    vistas: set[str] = set()
+    posicoes: list[Posicao] = []
+    for posicao in validas:
+        if posicao.category in vistas:
             contadores.repetidas += 1
             continue
-        vistas.add(categoria)
-        posicoes.append(Posicao(categoria, receita, rank))
-    posicoes.sort(key=lambda p: (p.rank, p.category))
+        vistas.add(posicao.category)
+        posicoes.append(posicao)
     return posicoes
 
 
@@ -141,7 +147,7 @@ def _avisar(c: Contadores) -> None:
         (c.sem_categoria, "com category vazia ficam fora"),
         (c.receita_invalida, "com revenue vazio ou inválido ficam fora"),
         (c.rank_invalido, "com rank inválido ficam fora"),
-        (c.repetidas, "com category repetida: fica a primeira posição"),
+        (c.repetidas, "com category repetida: fica a de menor rank"),
     ):
         if quantidade:
             log.warning("%d linhas %s", quantidade, motivo)

@@ -93,7 +93,7 @@ def test_dados_sujos_e_bom(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> 
     entrada = [
         ["category", "revenue", "rank"],
         ["a", "30.00", "1"],
-        ["a", "30.00", "2"],      # repetida: fica a primeira posição
+        ["a", "30.00", "2"],      # repetida: fica a de menor rank
         ["", "5.00", "3"],
         ["c", "abc", "4"],
         ["d", "10.00", "x"],
@@ -118,3 +118,15 @@ def test_so_cabecalho_e_cabecalho_errado(tmp_path: Path) -> None:
 
 def test_codigo_nao_usa_spark() -> None:
     assert "pyspark" not in Path(viz.__file__).read_text(encoding="utf-8")
+
+
+def test_repetida_fica_a_de_menor_rank_em_qualquer_ordem(tmp_path: Path) -> None:
+    """A sobrevivente é a melhor posição, não a primeira linha do arquivo."""
+    entrada = [
+        ["category", "revenue", "rank"],
+        ["a", "10.00", "3"],      # aparece antes, mas é a pior posição
+        ["b", "20.00", "2"],
+        ["a", "30.00", "1"],      # melhor posição: é esta que fica
+    ]
+    resultado = _rodar(_gravar(tmp_path / "t.csv", entrada), tmp_path / "d.csv")
+    assert resultado[1:] == [["a", "30.00", "1", "60.00"], ["b", "20.00", "2", "40.00"]]
