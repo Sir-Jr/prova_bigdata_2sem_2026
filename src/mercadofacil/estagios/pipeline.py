@@ -33,7 +33,6 @@ from pathlib import Path
 from typing import Any
 
 from mercadofacil import estagios
-from mercadofacil.estagios import ml, nlp, nosql, sql, stream
 from mercadofacil.saida import escrever_json
 
 log = logging.getLogger("mercadofacil.pipeline")
@@ -42,14 +41,18 @@ CODIFICACAO = "utf-8-sig"
 ROTULOS_SENTIMENTO = ("neg", "neu", "pos")
 
 # Arquivos do diretório bruto que algum estágio lê (o rdd lê o mesmo
-# events.jsonl do stream). Conferidos antes de executar qualquer estágio.
+# events.jsonl do stream), conferidos antes de executar qualquer estágio.
+# Nomes literais, e não as constantes dos módulos: importar os estágios aqui
+# carregaria pandas e scikit-learn antes da conferência e fora do relógio de
+# cada estágio. O teste test_entradas_exigidas_batem_com_os_modulos garante
+# que os nomes continuam iguais aos dos módulos.
 ENTRADAS_EXIGIDAS: tuple[str, ...] = (
-    nosql.NOME_ARQUIVO,       # products.json
-    nlp.NOME_ARQUIVO,         # reviews.jsonl
-    ml.NOME_ARQUIVO,          # features.parquet
-    stream.NOME_ARQUIVO,      # events.jsonl
-    sql.ARQUIVO_EVENTOS,      # events.parquet
-    sql.ARQUIVO_PRODUTOS,     # products.parquet
+    "products.json",      # nosql.NOME_ARQUIVO
+    "reviews.jsonl",      # nlp.NOME_ARQUIVO
+    "features.parquet",   # ml.NOME_ARQUIVO
+    "events.jsonl",       # stream.NOME_ARQUIVO e rdd.NOME_ARQUIVO
+    "events.parquet",     # sql.ARQUIVO_EVENTOS
+    "products.parquet",   # sql.ARQUIVO_PRODUTOS
 )
 
 
@@ -134,20 +137,27 @@ def _ler_json(arquivo: Path) -> Any:
         return json.load(fonte)
 
 
+def _contagem(valor: Any, origem: str) -> int:
+    """Uma contagem: inteiro ≥ 0 (``bool`` recusado, por ser subclasse de int)."""
+    if type(valor) is not int or valor < 0:
+        raise ValueError(f"{origem}: contagem inválida: {valor!r}")
+    return valor
+
+
 def contagem_de_eventos(arquivo: Path) -> dict[str, int]:
     """``event_counts``: ``{event_type: int(count)}`` da saída do ``stream``."""
     return {
-        linha["event_type"]: int(linha["count"])
+        linha["event_type"]: _contagem(int(linha["count"]), arquivo.name)
         for linha in _ler_linhas(arquivo, ("event_type", "count"))
     }
 
 
 def produtos_por_categoria(arquivo: Path) -> dict[str, int]:
-    """``products_por_categoria``: o objeto JSON do ``nosql``, como está."""
+    """``products_por_categoria``: o objeto JSON do ``nosql``, com valores conferidos."""
     dados = _ler_json(arquivo)
     if not isinstance(dados, dict):
         raise ValueError(f"{arquivo.name} não contém um objeto JSON")
-    return dados
+    return {categoria: _contagem(n, arquivo.name) for categoria, n in dados.items()}
 
 
 def usuarios_com_receita(arquivo: Path) -> int:
@@ -156,9 +166,20 @@ def usuarios_com_receita(arquivo: Path) -> int:
 
 
 def categorias_ranqueadas(arquivo: Path) -> list[str]:
-    """``categorias_ranqueadas``: ``category`` em ordem de ``int(rank)``."""
-    linhas = _ler_linhas(arquivo, ("category", "rank"))
-    return [linha["category"] for linha in sorted(linhas, key=lambda linha: int(linha["rank"]))]
+    """``categorias_ranqueadas``: ``category`` em ordem de ``int(rank)``.
+
+    Os ranks precisam ser exatamente 1..n, sem buraco nem repetição (o ``dw``
+    usa ``ROW_NUMBER``). Assim a posição 0 da lista é a categoria de rank 1,
+    que é a definição de ``top_category`` no contrato.
+    """
+    linhas = sorted(
+        ((int(linha["rank"]), linha["category"])
+         for linha in _ler_linhas(arquivo, ("category", "rank"))),
+    )
+    ranks = [rank for rank, _ in linhas]
+    if ranks != list(range(1, len(ranks) + 1)):
+        raise ValueError(f"{arquivo.name}: ranks deveriam ser 1..{len(ranks)}: {ranks}")
+    return [categoria for _, categoria in linhas]
 
 
 def acuracia(arquivo: Path) -> float:
@@ -189,7 +210,7 @@ def montar_resumo(saidas: dict[str, Path]) -> dict[str, Any]:
         "products_por_categoria": produtos_por_categoria(saidas["nosql"]),
         "usuarios_com_receita": usuarios_com_receita(saidas["rdd"]),
         "categorias_ranqueadas": ranking,
-        "top_category": ranking[0] if ranking else None,
+        "top_category": ranking[0] if ranking else None,  # rank 1 (conferido acima)
         "ml_accuracy": acuracia(saidas["ml"]),
         "sentiment_counts": contagem_de_sentimentos(saidas["nlp"]),
     }

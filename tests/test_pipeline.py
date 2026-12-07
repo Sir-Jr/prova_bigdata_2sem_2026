@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,6 +19,7 @@ import pytest
 from mercadofacil import cli, estagios
 from mercadofacil.estagios import pipeline
 
+SRC = Path(__file__).resolve().parents[1] / "src"
 ORDEM = ["nosql", "nlp", "ml", "stream", "rdd", "sql", "dw"]
 CHAVES = {
     "event_counts", "products_por_categoria", "usuarios_com_receita",
@@ -25,6 +27,13 @@ CHAVES = {
 }
 ENTRADAS = ["products.json", "reviews.jsonl", "features.parquet",
             "events.jsonl", "events.parquet", "products.parquet"]
+
+# Ranking falso com ranks 1..10, gravado com o rank 10 primeiro. Os nomes
+# vão no sentido contrário do rank (rank 1 → k10), então nem a ordem do
+# arquivo, nem a ordem alfabética, nem o rank como texto ("10" < "2") dão a
+# resposta certa.
+RANKING_DW = [(f"k{11 - r:02d}", r) for r in [10, *range(1, 10)]]
+ESPERADO_DW = [f"k{11 - r:02d}" for r in range(1, 11)]
 
 # Saídas prontas. O rank "10" antes do "2" pega uma ordenação por texto; o
 # sentimento sem "neu" pega a chave que precisa aparecer com 0; o BOM no
@@ -37,7 +46,7 @@ SAIDAS_PADRAO: dict[str, str] = {
     "stream": "﻿event_type,count\nclick,7\npurchase,3\n",
     "rdd": "user_id,revenue\nu1,10.00\nu2,5.00\n\n",
     "sql": "category,revenue\nbooks,10.00\ntoys,5.00\n",
-    "dw": "category,revenue,rank\nb,1.00,10\na,9.00,1\nc,5.00,2\n",
+    "dw": "category,revenue,rank\n" + "".join(f"{c},1.00,{r}\n" for c, r in RANKING_DW),
 }
 
 
@@ -128,8 +137,8 @@ def test_resumo_tem_exatamente_as_sete_chaves_e_valores(entrada: Path, falsos: F
         "event_counts": {"click": 7, "purchase": 3},
         "products_por_categoria": {"books": 2, "toys": 1},
         "usuarios_com_receita": 2,
-        "categorias_ranqueadas": ["a", "c", "b"],
-        "top_category": "a",
+        "categorias_ranqueadas": ESPERADO_DW,
+        "top_category": "k10",
         "ml_accuracy": 0.75,
         "sentiment_counts": {"neg": 1, "neu": 0, "pos": 2},
     }
@@ -215,6 +224,14 @@ def test_entrada_arquivo_em_vez_de_diretorio(entrada: Path, falsos: Falsos,
         ("ml", '{"acc": 0.5}\n'),                                 # chave ausente
         ("dw", "category,revenue\na,1.00\n"),                     # sem a coluna rank
         ("nosql", "[1, 2]\n"),                                    # não é objeto
+        ("nosql", '{"a": "2"}\n'),                               # contagem em texto
+        ("nosql", '{"a": true}\n'),                              # bool não é contagem
+        ("nosql", '{"a": -1}\n'),                                # contagem negativa
+        ("stream", "event_type,count\nclick,-3\n"),             # contagem negativa
+        ("dw", "category,revenue,rank\na,1.00,0\nb,1.00,1\n"),  # rank começa em 0
+        ("dw", "category,revenue,rank\na,1.00,1\nb,1.00,3\n"),  # buraco no rank
+        ("dw", "category,revenue,rank\na,1.00,1\nb,1.00,1\n"),  # rank repetido
+        ("dw", "category,revenue,rank\na,1.00,2\n"),             # sem o rank 1
     ],
 )
 def test_saida_inesperada_de_um_estagio_falha_sem_gravar(entrada: Path, falsos: Falsos,
@@ -226,6 +243,31 @@ def test_saida_inesperada_de_um_estagio_falha_sem_gravar(entrada: Path, falsos: 
     assert not saida.exists()
 
 
-def test_entradas_exigidas_batem_com_os_estagios() -> None:
-    # A conferência prévia cobre os 6 arquivos que os estágios leem do diretório bruto.
-    assert sorted(pipeline.ENTRADAS_EXIGIDAS) == sorted(ENTRADAS)
+def test_entradas_exigidas_batem_com_os_modulos() -> None:
+    # O pipeline usa nomes literais (para não importar os estágios cedo); eles
+    # precisam continuar iguais às constantes que cada estágio usa para ler.
+    from mercadofacil.estagios import ml, nlp, nosql, rdd, sql, stream
+
+    dos_modulos = {nosql.NOME_ARQUIVO, nlp.NOME_ARQUIVO, ml.NOME_ARQUIVO,
+                   stream.NOME_ARQUIVO, rdd.NOME_ARQUIVO,
+                   sql.ARQUIVO_EVENTOS, sql.ARQUIVO_PRODUTOS}
+    assert set(pipeline.ENTRADAS_EXIGIDAS) == dos_modulos == set(ENTRADAS)
+    assert len(pipeline.ENTRADAS_EXIGIDAS) == len(set(pipeline.ENTRADAS_EXIGIDAS))
+
+
+def test_pipeline_nao_importa_os_estagios_no_carregamento() -> None:
+    # Importar pandas/sklearn antes da conferência tornaria a falha cara e
+    # tiraria o import do relógio de cada estágio. Roda num processo novo,
+    # porque neste os módulos já foram importados por outros testes.
+    import subprocess
+    import sys
+
+    codigo = (
+        "import sys; import mercadofacil.estagios.pipeline; "
+        "carregados = [m for m in ('pandas', 'sklearn', 'pyspark', "
+        "'mercadofacil.estagios.ml', 'mercadofacil.estagios.sql') if m in sys.modules]; "
+        "print(carregados); sys.exit(1 if carregados else 0)"
+    )
+    resultado = subprocess.run([sys.executable, "-c", codigo], capture_output=True, text=True,
+                               env={**os.environ, "PYTHONPATH": str(SRC)})
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
