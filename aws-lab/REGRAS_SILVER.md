@@ -50,7 +50,7 @@ vão para `motivos`, e o primeiro na ordem da tabela vira o `motivo`.
 | Código | Coluna | Regra (o que é válido) | Ação | Exemplo recusado | Teste |
 |---|---|---|---|---|---|
 | `JSON_INVALIDO` | linha | um objeto JSON | quarentena | `isto não é json`, `[1, 2]`, `{"price": NaN}` | `TestLeituraExata`, `TestBaseSuja` |
-| `EVENT_ID_AUSENTE` | `event_id` | presente, não nulo, não vazio nem só espaços | quarentena | sem a chave; `""` | `TestValidarEvento::test_event_id` |
+| `EVENT_ID_AUSENTE` | `event_id` | presente, não nulo, não vazio nem só espaços; **sem padronizar** (`" evt-1"` é guardado como está e é outro id que `"evt-1"`, como no `event_type` e no `review_id` do `nlp`) | quarentena | sem a chave; `""` | `TestValidarEvento::test_event_id`, `test_event_id_com_espacos_nao_e_padronizado` |
 | `EVENT_ID_INVALIDO` | `event_id` | texto (número não vira texto: `5` colidiria com `"5"`) | quarentena | `5`, `true` | `TestValidarEvento::test_event_id` |
 | `USER_ID_AUSENTE` | `user_id` | presente e não nulo | quarentena | sem a chave | `TestBaseSuja` |
 | `USER_ID_INVALIDO` | `user_id` | inteiro: número inteiro, número com fração zero (`7.0`) ou texto de dígitos (`"7"`), dentro de um long | quarentena | `"abc"`, `2000.5`, `"2000.0"`, `true` | `TestParidadeComNormalizacao::test_inteiro` |
@@ -123,7 +123,7 @@ Uma linha por registro recusado. Por isso, uma linha com dois problemas conta
 | Coluna | Conteúdo |
 |---|---|
 | `base` (partição) | `events` ou `products` |
-| `linha_original` | eventos: o texto exato da linha; produtos: a linha do Parquet em JSON |
+| `linha_original` | eventos: o texto exato da linha; produtos: a linha do Parquet em JSON, **com os campos nulos** (`"category":null`; por padrão o `to_json` os omitiria) |
 | `motivo` | o primeiro motivo, pela ordem das tabelas acima |
 | `motivos` | todos os motivos da linha (array) |
 
@@ -145,7 +145,7 @@ As contagens vão para `_metricas` (JSON) e para o log (CloudWatch no Glue).
 
 | Tabela | Colunas | Regra |
 |---|---|---|
-| `receita_por_categoria` | `category`, `revenue` decimal(18, 2), `compras` | a regra de cálculo do estágio `sql`: compras (`event_type = 'purchase'`) no join com o catálogo deduplicado, categoria não vazia, soma do preço por categoria |
+| `receita_por_categoria` | `category`, `revenue` decimal(22, 2), `compras` | a regra de cálculo do estágio `sql`: compras (`event_type = 'purchase'`) no join com o catálogo deduplicado, categoria não vazia, soma do preço por categoria |
 | `receita_mensal_por_categoria` | `ano_mes`, `category`, `revenue`, `compras`, `ticket_medio` | a mesma regra, por mês; `ticket_medio = revenue / compras`, arredondado a 2 casas |
 
 - **Entrada limpa:** a `receita_por_categoria` é igual à saída do estágio `sql`
@@ -154,6 +154,10 @@ As contagens vão para `_metricas` (JSON) e para o log (CloudWatch no Glue).
   a quarentena. O `sql` transforma preço inválido em nulo e mantém a compra; a
   silver a recusa, com motivo. Nada some em silêncio: a diferença está na
   quarentena.
+- A receita fica em `decimal(22, 2)`, o tipo que o `SUM` dá a um
+  `decimal(12, 2)`, sem estreitar: com o ANSI desligado (padrão no Spark 3.3
+  e no 3.5), um cast que estoura vira `null` em silêncio (medido: 1.000.001
+  compras de 9.999.999.999,99 num `decimal(18, 2)` dão `null`).
 - A soma é em `decimal`, exata. O `sql` soma em double e arredonda na saída;
   com preços de 2 casas, os dois dão o mesmo valor.
 - Leitura da tabela mensal: o gerador cria 1 evento por minuto e sorteia a
@@ -181,7 +185,7 @@ Resultado da execução de 2026-12-07 (copiado de
 `aws-lab/data/reduzido/relatorio_local.md`):
 
 Volume: 100000 eventos (gerar_dados.py --modo escala --seed 42), sujeira com taxa 0.01.
-Spark 3.5.1; job sobre o raw sujo em 26 s; total 62 s.
+Spark 3.5.1; job sobre o raw sujo em 26 s; total 63 s.
 
 ### Contagens por camada (entrada suja)
 

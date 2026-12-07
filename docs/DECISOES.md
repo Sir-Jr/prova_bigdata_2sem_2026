@@ -1201,8 +1201,8 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   no container; exigiriam a imagem oficial do Glue); importar o pacote com
   `--extra-py-files` (mais um artefato a enviar e versionar no S3).
 - **Por que a escolha:** não usamos catálogo, bookmarks nem DynamicFrame, os
-  três motivos para precisar do `GlueContext`. Medido: 129 testes passam no
-  3.5.1; no 3.3, 127 passam e 2 são pulados (os de equivalência com o `sql`,
+  três motivos para precisar do `GlueContext`. Medido: 131 testes passam no
+  3.5.1; no 3.3, 129 passam e 2 são pulados (os de equivalência com o `sql`,
   que é o estágio da imagem da prova).
 - **Limitações e riscos:** a imagem 3.3 fixa a versão do Spark, não o ambiente
   do Glue (versão do Java, bibliotecas da AWS, conector do S3); a leitura e a
@@ -1211,6 +1211,13 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   casos pelos dois, e as diferenças intencionais ficam listadas nele (domínio:
   negativo, mais de 2 casas, fora do long; e `1.0000000000000001`, que o float
   arredonda para inteiro e o job, lendo o texto exato, recusa).
+  **A conferir na primeira execução pequena no Glue (B13):**
+  - o status do job no fim normal: o script não levanta `SystemExit(0)` (só
+    chama `sys.exit` com código de erro), porque não confirmamos como o Glue
+    trata um `SystemExit(0)`;
+  - o tempo da etapa 1 (leitura com UDF Python): no container, 11,1 s para
+    5 M de linhas com 12 núcleos; no Glue, com menos núcleos por worker, o
+    número medido entra na estimativa de custo do `nuvem.md`.
 - **O que mudaria:** com bookmarks (carga incremental) ou o catálogo como
   origem, o `GlueContext` passaria a valer a dependência.
 
@@ -1308,9 +1315,11 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
 ### Tabelas gold
 - **Problema:** ao menos duas tabelas de negócio, uma delas a receita por
   categoria com a regra do `sql`.
-- **Escolha:** `receita_por_categoria` (`category`, `revenue` decimal(18, 2),
+- **Escolha:** `receita_por_categoria` (`category`, `revenue` decimal(22, 2),
   `compras`) e `receita_mensal_por_categoria` (`ano_mes`, `category`,
-  `revenue`, `compras`, `ticket_medio`). Soma em decimal, exata.
+  `revenue`, `compras`, `ticket_medio`). Soma em decimal, exata, no tipo
+  que o `SUM` dá, `decimal(22, 2)`, sem estreitar (um cast estreito
+  viraria `null` em silêncio num estouro, com o ANSI desligado: medido).
 - **Alternativas consideradas:** funil por categoria (`purchase / view`).
 - **Por que a escolha:** o gerador sorteia o `event_type` de forma
   independente em cada evento, com pesos fixos (`docs/analise.md` §2.4): não
