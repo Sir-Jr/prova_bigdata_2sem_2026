@@ -1,0 +1,32 @@
+﻿{"event_id": "evt-ok-01", "user_id": 1, "product_id": 2000, "event_type": "purchase", "price": 10.00, "ts": 1704067200}
+{"event_id": "evt-ok-02", "user_id": "7", "product_id": 2001, "event_type": "purchase", "price": "20.5", "ts": 1704067260}
+{"event_id": "evt-ok-03", "user_id": 2, "product_id": 2001, "event_type": "view", "price": 1e2, "ts": 1704067320.0}
+{"event_id": "evt-ok-04", "user_id": 3, "product_id": 2008, "event_type": "purchase", "price": 0, "ts": 1706745600}
+{"event_id": "evt-ok-05", "user_id": 4, "product_id": 2000, "event_type": "add_to_cart", "price": 12.340, "ts": 1706745660}
+{"event_id": "evt-ok-06", "user_id": 5, "product_id": 9999, "event_type": "purchase", "price": 5.00, "ts": 1706745720}
+
+   
+isto não é json
+[1, 2]
+{"event_id": "evt-nan", "user_id": 1, "product_id": 2000, "event_type": "view", "price": NaN, "ts": 1704067200}
+{"user_id": 1, "product_id": 2000, "event_type": "view", "price": 1.00, "ts": 1704067200}
+{"event_id": 5, "user_id": 1, "product_id": 2000, "event_type": "view", "price": 1.00, "ts": 1704067200}
+{"event_id": "evt-m-01", "product_id": 2000, "event_type": "view", "price": 1.00, "ts": 1704067200}
+{"event_id": "evt-m-02", "user_id": "abc", "product_id": 2000, "event_type": "view", "price": 1.00, "ts": 1704067200}
+{"event_id": "evt-m-03", "user_id": 1, "product_id": null, "event_type": "view", "price": 1.00, "ts": 1704067200}
+{"event_id": "evt-m-04", "user_id": 1, "product_id": 2000.5, "event_type": "view", "price": 1.00, "ts": 1704067200}
+{"event_id": "evt-m-05", "user_id": 1, "product_id": 2000, "price": 1.00, "ts": 1704067200}
+{"event_id": "evt-m-06", "user_id": 1, "product_id": 2000, "event_type": "PURCHASE", "price": 1.00, "ts": 1704067200}
+{"event_id": "evt-m-07", "user_id": 1, "product_id": 2000, "event_type": "purchase", "ts": 1704067200}
+{"event_id": "evt-m-08", "user_id": 1, "product_id": 2000, "event_type": "purchase", "price": "abc", "ts": 1704067200}
+{"event_id": "evt-m-09", "user_id": 1, "product_id": 2000, "event_type": "purchase", "price": -5.00, "ts": 1704067200}
+{"event_id": "evt-m-10", "user_id": 1, "product_id": 2000, "event_type": "purchase", "price": 12.345, "ts": 1704067200}
+{"event_id": "evt-m-11", "user_id": 1, "product_id": 2000, "event_type": "view", "price": 1.00}
+{"event_id": "evt-m-12", "user_id": 1, "product_id": 2000, "event_type": "view", "price": 1.00, "ts": "ontem"}
+{"event_id": "evt-m-13", "user_id": 1, "product_id": 2000, "event_type": "purchase", "price": "abc"}
+{"event_id": "evt-dup", "user_id": 1, "product_id": 2000, "event_type": "purchase", "price": 30.00, "ts": 1704067400}
+{"event_id": "evt-dup", "user_id": 1, "product_id": 2000, "event_type": "purchase", "price": 30.00, "ts": 1704067400}
+{"ts": 1704067400, "price": 30, "event_type": "purchase", "product_id": "2000", "user_id": 1, "event_id": "evt-dup"}
+{"event_id": "evt-conf", "user_id": 1, "product_id": 2001, "event_type": "purchase", "price": 40.00, "ts": 1704067500}
+{"event_id": "evt-conf", "user_id": 1, "product_id": 2001, "event_type": "purchase", "price": 41.00, "ts": 1704067500}
+{"event_id": "evt-ok-01", "user_id": 1, "product_id": 2000, "event_type": "purchase", "price": "dez", "ts": 1704067200}
