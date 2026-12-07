@@ -928,9 +928,14 @@ cru com o léxico, sem normalizar (ver a seção NLP).
   quando roda isolado.
   - **Ordem:** `nosql → nlp → ml → stream → rdd → sql → dw`. Critério:
     falhar cedo e barato. Antes de executar qualquer estágio, o pipeline
-    confere os 6 arquivos de entrada (`localizar_entrada` de cada estágio e
-    os dois parquet do `sql`); depois rodam os estágios sem JVM (segundos) e
-    por fim os 4 com Spark, em sequência. A única dependência de dados é
+    confere se os 6 arquivos de entrada existem, pelos nomes fixos que os
+    estágios leem (`ENTRADAS_EXIGIDAS`, com nomes literais; um teste confere
+    que batem com o `NOME_ARQUIVO`/`ARQUIVO_*` de cada módulo). Os módulos
+    dos estágios só são importados quando cada estágio roda: importados no
+    topo, pandas e scikit-learn (~1 s) carregariam antes da conferência e
+    fora do relógio de cada estágio. Depois rodam os estágios sem JVM (menos
+    de 1 s juntos, quase todo no import do `ml`) e por fim os 4 com Spark,
+    em sequência. A única dependência de dados é
     `sql → dw`: o `dw` recebe o arquivo gravado pelo `sql`. A ordem das
     chaves no arquivo não conta: o `escrever_json` ordena as chaves.
   - **Regras de derivação** (leitura com `csv.DictReader`, que não conta o
@@ -938,13 +943,21 @@ cru com o léxico, sem normalizar (ver a seção NLP).
 
     | Chave | Arquivo | Regra |
     |---|---|---|
-    | `event_counts` | saída do `stream` | `{event_type: int(count)}` |
-    | `products_por_categoria` | saída do `nosql` | o objeto JSON como está |
+    | `event_counts` | saída do `stream` | `{event_type: int(count)}`, contagem ≥ 0 |
+    | `products_por_categoria` | saída do `nosql` | o objeto JSON, com cada valor conferido: inteiro ≥ 0, `bool` recusado |
     | `usuarios_com_receita` | `revenue_by_user.csv` (`rdd`) | nº de linhas de dados, sem o cabeçalho |
-    | `categorias_ranqueadas` | `top_categories.csv` (`dw`) | `category` em ordem de `int(rank)` (o `dw` usa `ROW_NUMBER`, sem empate) |
-    | `top_category` | idem | a primeira da lista; `null` se a lista for vazia |
+    | `categorias_ranqueadas` | `top_categories.csv` (`dw`) | `category` em ordem de `int(rank)`; os ranks têm de ser exatamente 1..n (sem 0, buraco ou repetição; o `dw` usa `ROW_NUMBER`), senão é erro |
+    | `top_category` | idem | a categoria de rank 1, que pela regra acima é a primeira da lista; `null` se a lista for vazia |
     | `ml_accuracy` | saída do `ml` | `float(accuracy)`, o valor do JSON como está (já com 4 casas) |
     | `sentiment_counts` | saída do `nlp` | contagem da coluna `sentiment`, partindo de `{"neg": 0, "neu": 0, "pos": 0}`; rótulo fora dos três é erro |
+
+    Toda saída fora da regra encerra o pipeline com código 1, sem gravar o
+    resumo. A validação é a mesma para todas as chaves (antes do ajuste da
+    revisão, o `products_por_categoria` passava sem conferir os valores):
+    os estágios já têm testes próprios, mas o pipeline é quem garante o
+    formato do resumo, e uma saída inesperada não pode virar um resumo que
+    parece válido. Um `NaN` em `ml_accuracy` também termina em código 1,
+    porque o `escrever_json` usa `allow_nan=False`.
 
   - **Falha:** o pipeline registra qual estágio quebrou e em quanto tempo,
     e relança a exceção; a CLI devolve `1`. Nenhum arquivo é gravado: o
@@ -952,7 +965,8 @@ cru com o léxico, sem normalizar (ver a seção NLP).
     diretório temporário pertence ao pipeline (`TemporaryDirectory`) e é
     apagado também na falha.
   - **Registro:** log INFO por estágio (início, duração, status) e o tempo
-    total; nenhum arquivo além do `--output`.
+    total; nenhum arquivo além do `--output`. A duração de cada estágio é o
+    **tempo total** do estágio, incluindo o import do seu módulo.
 - **Alternativas consideradas:**
   - **Subprocesso `run.sh` por estágio:** isolamento total, mas uma JVM por
     estágio Spark (a primeira sessão leva ~6 s no container) e mais 3
@@ -977,22 +991,29 @@ cru com o léxico, sem normalizar (ver a seção NLP).
   alterá-lo; cada estágio roda dentro do pipeline exatamente como roda
   isolado (inclusive a própria sessão Spark, então não há estado vazando
   entre estágios); a falha é rápida quando falta um arquivo.
-  - **Medido no container** (`./run.sh pipeline`, amostra, sem rede): 7
-    estágios em 14,5 s, dos quais 14,5 s nos 4 com Spark (stream 7,0 s,
-    com a subida da JVM); o resumo sai com `top_category = livros` e
-    `ml_accuracy = 0.9444`, iguais às saídas isoladas. Com um arquivo
-    faltando, código 1 antes de qualquer estágio; com o `events.parquet`
+  - **Medido no container** (`./run.sh pipeline`, amostra, sem rede, 2
+    rodadas, duração com o import): 7 estágios em 14,9–15,4 s; `nosql` e
+    `nlp` 0,00 s, `ml` 0,78–0,81 s, os 4 com Spark 14,1–14,6 s (`stream`
+    6,5–7,1 s, com a subida da JVM). O resumo sai com `top_category =
+    livros` e `ml_accuracy = 0.9444`, iguais às saídas isoladas. Com um
+    arquivo faltando, código 1 antes de qualquer estágio, em 0,19–0,22 s
+    para o processo inteiro; com o `events.parquet`
     corrompido, o log aponta `estágio 'sql' falhou`, código 1, sem arquivo
     e sem sobra do diretório temporário.
-  - **Testes:** 23 com estágios falsos (`test_pipeline.py`, ~1,5 s: ordem,
+  - **Testes:** 32 com estágios falsos (`test_pipeline.py`, ~1,8 s: ordem,
     `dw` lendo o arquivo do `sql`, as 7 chaves e os tipos com `type(...)
     is`, `null` sem categoria, falha no meio, estágio que não grava, cada
-    um dos 6 arquivos faltando, saídas inesperadas) e 9 de ponta a ponta
+    um dos 6 arquivos faltando, saídas inesperadas, incluindo rank fora de
+    1..n e contagens inválidas, nomes de entrada iguais aos dos módulos e
+    nenhum estágio importado ao carregar o pipeline) e 9 de ponta a ponta
     (`test_pipeline_ponta_a_ponta.py`, ~23 s), que comparam o resumo com
     cada estágio rodado isolado pela CLI, lendo as saídas com pandas, sem
-    as funções de derivação do pipeline. Cinco mutações conferidas, todas
+    as funções de derivação do pipeline. Dez mutações conferidas, todas
     detectadas: `rank` ordenado como texto, leitura sem `utf-8-sig`,
-    `neu` ausente, sem a conferência prévia e continuar após a falha.
+    `neu` ausente, sem a conferência prévia, continuar após a falha (as 5
+    da 1ª versão) e, no ajuste da revisão, sem checar ranks 1..n, import de
+    um estágio no topo, contagem checada com `isinstance` (aceita `bool`),
+    `nosql` como está e de novo o `rank` como texto, com o ranking novo.
 - **Limitações e riscos:**
   - Sem paralelismo entre estágios independentes (o `nlp` e o `stream`
     poderiam rodar juntos); na amostra, o ganho seria de segundos.
