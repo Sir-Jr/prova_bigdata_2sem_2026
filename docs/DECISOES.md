@@ -39,15 +39,15 @@ mesmas em todos os estágios, e as de normalização ficam num lugar só
 
 | Situação | Regra | Onde vale |
 |---|---|---|
-| Registro sem chave válida (JSON quebrado, sem `product_id` / `user_id` válido) | Descartado, com contagem no log: sem chave, não há a quem atribuí-lo | `nosql`, `rdd`; no `sql`, produto sem `product_id` não casa com nenhuma compra (aviso no log) |
-| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST`. No `ml`, feature nula, infinita, booleana ou em texto não numérico vira `NaN` e a linha continua (a árvore aceita `NaN`) | `stream`, `nosql`, `rdd`, `sql`, `ml` |
+| Registro sem chave válida (JSON quebrado, sem `product_id` / `user_id` / `review_id` válido) | Descartado, com contagem no log: sem chave, não há a quem atribuí-lo | `nosql`, `rdd`, `nlp`; no `sql`, produto sem `product_id` não casa com nenhuma compra (aviso no log). No `nlp`, o `review_id` é texto (`"rev-…"`): número, booleano, nulo e texto vazio ou só de espaços são chave inválida. O número **não** é convertido: `5` viraria `"5"`, ficaria antes de `"rev-…"` e colidiria com um `"5"` |
+| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST`. No `ml`, feature nula, infinita, booleana ou em texto não numérico vira `NaN` e a linha continua (a árvore aceita `NaN`). No `nlp`, `text` ausente, nulo ou que não é texto vira texto vazio: a review continua, com `0` tokens e `neu`, e o log conta cada caso em separado (na saída, ela fica igual a um `""` legítimo) | `stream`, `nosql`, `rdd`, `sql`, `ml`, `nlp` |
 | Preço nulo numa soma | Não soma (semântica do `SUM` do SQL). Se todas as compras de um usuário ou de uma categoria estiverem sem preço, a linha **continua** na saída com a receita **conhecida**, `0.00`, e o log avisa: o contrato define quem entra ("ao menos uma compra") | `rdd`, `sql` |
 | Campo de agrupamento nulo ou vazio (`event_type`, `category`) | Fica fora da saída, com aviso | `stream` (`NULLIF(event_type, '')`), `nosql`, `sql` |
-| Chave duplicada (`product_id` no catálogo) | Fica o primeiro registro, com aviso | `nosql`, `sql`. **Exceção:** no `ml`, `event_id` repetido é **mantido**, com aviso (deduplicar mudaria a divisão treino/teste) |
+| Chave duplicada (`product_id` no catálogo, `review_id`) | Fica o primeiro registro, com aviso | `nosql`, `sql`, `nlp`. **Exceção:** no `ml`, `event_id` repetido é **mantido**, com aviso (deduplicar mudaria a divisão treino/teste) |
 | Identificador em texto (`"2000"`) | Normalizado para inteiro; `"2000.5"`, `"2000.0"` e `true` são inválidos | `nosql`, `rdd` |
 | Preço em texto (`"99.90"`) | Normalizado para float se for literal decimal; `"1_000"`, `"nan"` e `"inf"` são inválidos | `nosql`, `rdd`; no `ml`, a mesma regra vale para as três features |
 | Rótulo do `ml` (`converteu`) nulo ou fora de {0, 1} | **O estágio falha** (código 1), com a contagem na mensagem. `"1"` e `1.0` viram `1`; `true`, `3` e `"sim"` são inválidos. Não há como descartar nem corrigir a linha sem mudar a divisão | `ml` |
-| Linha vazia no JSONL | Ignorada: não é um registro | `stream`, `rdd` |
+| Linha vazia no JSONL | Ignorada: não é um registro | `stream`, `rdd`, `nlp` |
 | Domínio do preço (negativo, mais de 2 casas) | **Não validado nos estágios**: a normalização só converte o tipo. A regra de domínio (preço ≥ 0, no máximo 2 casas) é qualidade de dado e vai para a silver (B11), com quarentena e motivo | — (B11) |
 
 No `ml`, o critério é outro: **nenhuma regra muda quais linhas entram no
@@ -56,7 +56,8 @@ ou deduplicar linhas não, porque mudaria a divisão e deixaria a acurácia
 incomparável sem aviso. Quando só descartar resolveria (rótulo), o estágio falha.
 
 A padronização de texto (caixa, espaços, acentos) e a quarentena com motivo
-por linha ficam para a camada silver (B11).
+por linha ficam para a camada silver (B11). Por isso o `nlp` compara o token
+cru com o léxico, sem normalizar (ver a seção NLP).
 
 ---
 
@@ -641,8 +642,11 @@ por linha ficam para a camada silver (B11).
       entrada fazem os testes falharem.
 - **Limitações e riscos:**
   - **Memória de uma máquina:** o scikit-learn carrega tudo em memória. Em
-    escala, o limite é a RAM do container, e não o cluster. Não medi o
-    estágio em escala (o `features.parquet` em escala não foi gerado).
+    escala, o limite é a RAM do container, e não o cluster. Medido com os
+    5 M de linhas (`features.parquet` de 48 MB): ~40 s e pico de 2,4 GiB.
+    A árvore sem limite de profundidade chega a 644.969 folhas. Numa estimativa
+    linear, com 10× mais linhas a memória passaria da RAM desta máquina
+    (11 GiB).
   - **Comparabilidade:** o estágio só é comparável com a correção se a
     entrada for o mesmo arquivo, na mesma ordem. O código é determinístico,
     mas não protege contra uma entrada reordenada antes de chegar a ele.
@@ -664,7 +668,96 @@ por linha ficam para a camada silver (B11).
     desbalanceamento escondido pela acurácia.
 
 ## NLP
-(mesmos campos)
+- **Problema:** para cada review de `reviews.jsonl` (15 na amostra, com 7
+  textos distintos), contar os tokens de `text` e classificar o sentimento
+  pelo léxico do contrato. A saída é ordenada por `review_id` e alimenta o
+  `sentiment_counts` do pipeline (B9).
+- **Escolha:** Python puro, linha a linha (`estagios/nlp.py`).
+  - **Tokens:** `str.split()`, que separa por qualquer espaço em branco.
+  - **Léxico:** dois `frozenset` copiados do README.
+  - **Casamento:** **exato**, do mesmo token que é contado, sem normalizar
+    caixa, acento ou pontuação.
+  - **Ordenação:** `sorted` por `review_id`, como texto.
+  - **Saída:** pelo `escrever_csv`.
+  - **Pipeline:** `contar_sentimentos` devolve as 3 chaves sempre, para
+    ser reaproveitado no B9.
+- **Alternativas consideradas:**
+  - **`split(" ")`:** com `" a  b\t c\n"`, dá `['', 'a', '', 'b\t', 'c\n']`.
+    Cria tokens vazios e não separa tab nem quebra de linha, e o contrato
+    diz "espaço em branco". O `split()` é a mesma escolha do `wordcount` (B3).
+  - **Regex `\w+`:** separaria `"bem,"` em `bem` e mudaria a contagem de
+    tokens, que o contrato define pelo espaço em branco.
+  - **Normalizar o token antes de casar** (`casefold`, sem acento, sem
+    pontuação nas pontas): o léxico sem acento sugere isso, mas a
+    normalização **muda a classe**:
+
+    | Texto | Cru (pos, neg) | Normalizado (pos, neg) |
+    |---|---|---|
+    | `"não gostei"` | (1, 0): **pos** | (1, 1): **neu** (`"não"` vira `nao`) |
+    | `"Ótima entrega!"` | (0, 0): **neu** | (1, 0): **pos** |
+
+    O contrato define o token uma vez ("separando por espaço em branco") e
+    manda contar "os tokens positivos e negativos". Contar um token e casar
+    outro seria ler duas definições numa frase só. Além disso, a
+    padronização de texto fica na silver (B11), conforme a seção "Regras de
+    dados sujos".
+  - **Tratar negação** (inverter o token depois de `nao`): o contrato
+    define a regra como contagem pura, e tratar a negação mudaria a saída.
+  - **Spark:** a tarefa não tem junção nem agregação entre linhas. O estágio
+    leva ~0,2 s no container (três medições: 0,21 / 0,22 / 0,20 s); só a
+    subida da JVM custaria mais que isso (o `sql` leva ~8 s).
+- **Por que a escolha:**
+  - **Uma leitura literal, sem divergência silenciosa:** o casamento exato
+    erra em `"Ótima!"`, e esse erro fica **visível**. Um aviso de
+    diagnóstico conta os tokens que casariam depois da normalização, sem
+    mudar a saída. Na amostra, todos os textos estão em minúsculas, sem
+    acento e sem pontuação (contei 0 de cada), então as duas leituras dão o
+    mesmo resultado nela.
+  - **Ordenação:** o `review_id` é texto (`"rev-"` + 12 dígitos com zeros à
+    esquerda, 16 caracteres nas 15 linhas). A ordem de texto coincide com a
+    numérica nesse formato e é a ordem em que o gerador grava.
+  - **Dados sujos:** as regras da seção "Regras de dados sujos". Sem chave
+    válida (incluindo o `review_id` numérico), a review é descartada; a
+    duplicata mantém a primeira; `text` inválido dá 0 tokens e `neu`, com
+    aviso. A linha vazia é ignorada. O arquivo é lido em `utf-8-sig`, para
+    um BOM não colar no primeiro token.
+  - **Testes (21):**
+    - Oráculo em pandas com outro mecanismo (`re.findall(r"\S+")` e
+      `isin`) e o léxico **redigitado** do README, sem importar o estágio.
+    - Gabarito à mão com 11 casos que seguem o casamento exato:
+      `"nao gostei"` dá `neu`, `"não gostei"` dá `pos`, `"Ótima entrega!"`
+      dá `neu`, e há casos de tab e espaços duplos.
+    - Dados sujos com 18 linhas, arquivo vazio, BOM e diretório sem o
+      arquivo.
+    - Quatro mutações conferidas, todas detectadas: normalizar antes de
+      casar, `split(" ")`, saída sem ordenar e saída sem deduplicar.
+- **Limitações e riscos:**
+  - **Léxico sem contexto:**
+    - Negação: `"pessimo quebrou rapido nao recomendo"` sai `neg` porque
+      tem 3 negativos, mas o `recomendo` negado conta como positivo.
+    - Intensificadores: `"muito ruim"` dá `neu`, porque `muito` conta como
+      positivo.
+    - Flexão: `rapido` não casa com `rapida`.
+    - Ironia: não é reconhecida.
+  - **Texto real com acento ou maiúscula:** com o casamento exato, a
+    tendência é ficar `neu`. O aviso de diagnóstico mostra o tamanho do
+    problema, mas não o corrige.
+  - **`text` inválido infla o `neu`:** na saída, uma review sem texto é
+    igual a uma com texto vazio. Só o log distingue os dois casos, e o
+    rastro por linha fica para a quarentena da silver (B11).
+  - **Ordem de texto:** `rev-10` fica antes de `rev-9`. Isso vale só para
+    ids sem zeros à esquerda, que o gerador não produz.
+  - **Memória:** o estágio guarda as reviews em memória para ordenar.
+    Medido com 1,25 M de reviews (150 MB): ~12 s e pico de 354 MiB.
+- **O que mudaria em outro cenário:**
+  - Com texto real, digitado por clientes, normalizaria na silver (B11)
+    **antes** do estágio, para que contagem e casamento continuassem sobre
+    o mesmo token.
+  - Com liberdade de método: trataria negação numa janela curta, usaria
+    lematização e, com rótulos (o `rating`), passaria a um classificador
+    com TF-IDF.
+  - Com milhões de reviews: ordenaria com Spark (`sortBy` sobre o
+    `review_id`) ou gravaria em partes já ordenadas.
 
 ## DW
 (mesmos campos)
