@@ -33,7 +33,7 @@ AMOSTRA = Path(__file__).resolve().parents[1] / "data" / "amostra"
 # precisa ser repassado sem passar por float.
 RECEITAS = [
     ("eletrônicos", "12345678901234567.89"),
-    ("casa e jardim", "-0.00"),
+    ("casa e jardim", "-5.25"),
     ("a/b", "10.10"),
     ("Zebra", "1.00"),
     ("livros", "250.50"),
@@ -180,6 +180,17 @@ def test_caminho_inexistente_404_json(cliente: Cliente, caminho: str) -> None:
     assert corpo == {"erro": f"caminho inexistente: {caminho}"}
 
 
+def test_alvo_com_barra_dupla_e_um_caminho_nao_uma_url(entrada: Path,
+                                                       cliente: Cliente) -> None:
+    # No resolver, "//health" é um caminho inexistente (o urlsplit o leria como
+    # host "health" e caminho vazio). Pela rede, o http.server já reduz as
+    # barras iniciais a uma (proteção contra redirecionamento aberto).
+    resposta = api.resolver(api.carregar(entrada), "GET", "//receita-por-categoria/livros")
+    assert json.loads(resposta.corpo) == {
+        "erro": "caminho inexistente: //receita-por-categoria/livros"}
+    assert cliente.json("//health") == (200, {"status": "ok"})
+
+
 def test_query_string_e_ignorada(cliente: Cliente) -> None:
     assert cliente.json("/health?x=1") == (200, {"status": "ok"})
     assert cliente.json("/receita-por-categoria/livros?x=1")[0] == 200
@@ -191,6 +202,7 @@ def test_metodo_nao_permitido_405_json(cliente: Cliente, metodo: str, caminho: s
     status, cabecalhos, corpo = cliente.pedir(metodo, caminho)
     assert status == 405
     assert cabecalhos["Allow"] == "GET, HEAD"
+    assert json.loads(corpo)["erro"] == f"método {metodo} não permitido; use GET ou HEAD"
     assert cabecalhos["Content-Type"] == "application/json; charset=utf-8"
     assert set(json.loads(corpo)) == {"erro"}
 
@@ -368,15 +380,33 @@ def test_bom_no_csv_e_aceito(entrada: Path) -> None:
     assert api.resolver(api.carregar(entrada), "GET", "/receita-por-categoria").status == 200
 
 
-def test_receita_repetida_fica_a_primeira(entrada: Path,
-                                          caplog: pytest.LogCaptureFixture) -> None:
-    (entrada / api.ARQUIVO_RECEITA).write_text(
-        "category,revenue\nlivros,1.00\nlivros,2.00\n", encoding="utf-8")
+REPETIDAS = ("category,revenue\nlivros,1.10\nmoda,-0.00\nlivros,2.25\nx,-0.00\n"
+             "livros,0.05\nx,-0.00\n")
+
+
+def test_receita_repetida_e_somada_como_no_dw(entrada: Path,
+                                             caplog: pytest.LogCaptureFixture) -> None:
+    (entrada / api.ARQUIVO_RECEITA).write_text(REPETIDAS, encoding="utf-8")
     with caplog.at_level(logging.WARNING, logger="mercadofacil.api"):
         dados = api.carregar(entrada)
-    assert json.loads(api.resolver(dados, "GET", "/receita-por-categoria").corpo) == [
-        {"category": "livros", "revenue": "1.00"}]
-    assert "1 linhas com categoria repetida" in caplog.text
+    corpo = json.loads(api.resolver(dados, "GET", "/receita-por-categoria").corpo)
+    # -0.00 lido (moda) ou somado (x) vira 0.00, como no dw.
+    assert corpo == [{"category": "livros", "revenue": "3.40"},
+                     {"category": "moda", "revenue": "0.00"},
+                     {"category": "x", "revenue": "0.00"}]
+    assert "'livros' em 3 linhas; receitas somadas (3.40)" in caplog.text
+
+
+def test_receita_da_api_e_a_que_o_dw_usa_para_ranquear(entrada: Path) -> None:
+    # Coerência entre estágios: o mesmo arquivo, a mesma receita por categoria.
+    from mercadofacil.estagios import dw
+
+    (entrada / api.ARQUIVO_RECEITA).write_text(REPETIDAS, encoding="utf-8")
+    linhas = list(csv.reader(REPETIDAS.splitlines()))
+    do_dw = {r.category: r.revenue for r in dw.carregar(linhas)}
+    da_api = {item["category"]: item["revenue"] for item in json.loads(
+        api.resolver(api.carregar(entrada), "GET", "/receita-por-categoria").corpo)}
+    assert da_api == do_dw
 
 
 def test_painel_repetido_fica_o_de_menor_rank(entrada: Path) -> None:
@@ -422,6 +452,21 @@ def test_modulo_nao_importa_pandas_nem_spark() -> None:
     r = subprocess.run([sys.executable, "-c", codigo], capture_output=True, text=True,
                        env={"PYTHONPATH": str(raiz), "PATH": "/usr/bin:/bin"})
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_falha_do_laco_vai_para_o_log_com_a_causa(
+        entrada: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture) -> None:
+    def quebra(self: object, poll_interval: float = 0.5) -> None:
+        raise OSError("falha simulada no laço")
+
+    monkeypatch.setattr(api._Servidor, "serve_forever", quebra)
+    with caplog.at_level(logging.ERROR, logger="mercadofacil.api"):
+        with pytest.raises(RuntimeError, match="sem pedido de encerramento") as erro_laco:
+            api.executar(entrada, 0)  # na thread principal: instala os sinais
+    assert isinstance(erro_laco.value.__cause__, OSError)
+    assert "o laço do servidor falhou" in caplog.text and "falha simulada" in caplog.text
+    assert "Exception in thread" not in capsys.readouterr().err
 
 
 # ------------------------------------------------------------------ CLI: porta

@@ -10,7 +10,9 @@ Códigos de saída:
 - ``0``: sucesso;
 - ``1``: entrada inexistente, estágio não implementado ou falha de execução;
 - ``2``: uso inválido (estágio desconhecido ou argumento faltando);
-- ``130``: interrompido pelo usuário (Ctrl+C).
+- ``130``: interrompido pelo usuário (Ctrl+C), nos estágios que gravam
+  ``--output``. No ``api``, Ctrl+C e SIGTERM são o fim normal do serviço e
+  terminam com ``0`` (ver ``estagios/api.py``).
 """
 
 from __future__ import annotations

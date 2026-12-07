@@ -33,11 +33,12 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 from mercadofacil.saida import serializar_json
 
@@ -110,17 +111,25 @@ def _ler_csv(arquivo: Path, cabecalho: list[str]) -> list[dict[str, str]]:
 
 
 def carregar_receitas(arquivo: Path) -> dict[str, str]:
-    """``{category: revenue}`` como texto; categoria repetida: fica a primeira."""
-    receitas: dict[str, str] = {}
-    repetidas = 0
+    """``{category: revenue}`` como texto, com as categorias repetidas somadas.
+
+    Mesma regra do ``dw``, que lê o mesmo arquivo: a receita é aditiva, e duas
+    linhas da mesma categoria são somas parciais. Assim, a receita mostrada
+    aqui é a que o ``dw`` usou para ranquear. A soma é exata (``Decimal``).
+    Como no ``dw``, ``-0.00`` (lido ou somado) vira ``0.00``; fora isso, uma
+    categoria sem repetição mantém o texto exato do arquivo.
+    """
+    linhas_por_categoria: dict[str, list[str]] = {}
     for linha in _ler_csv(arquivo, CABECALHO_RECEITA):
-        if linha["category"] in receitas:
-            repetidas += 1
-            continue
-        receitas[linha["category"]] = linha["revenue"]
-    if repetidas:
-        log.warning("%s: %d linhas com categoria repetida ignoradas (fica a primeira)",
-                    arquivo.name, repetidas)
+        linhas_por_categoria.setdefault(linha["category"], []).append(linha["revenue"])
+
+    receitas: dict[str, str] = {}
+    for categoria, valores in linhas_por_categoria.items():
+        texto = valores[0] if len(valores) == 1 else f"{sum(Decimal(v) for v in valores):.2f}"
+        receitas[categoria] = "0.00" if texto == "-0.00" else texto
+        if len(valores) > 1:
+            log.warning("%s: categoria %r em %d linhas; receitas somadas (%s), como no dw",
+                        arquivo.name, categoria, len(valores), receitas[categoria])
     return receitas
 
 
@@ -248,7 +257,9 @@ def resolver(dados: Dados, metodo: str, alvo: str) -> Resposta:
     é o único segmento depois do prefixo, decodificado de percent-encoding
     em UTF-8 estrito (bytes inválidos → 400) e comparado sem normalizar.
     """
-    caminho = urlsplit(alvo).path
+    # O alvo de uma requisição é um caminho, com query opcional: corta no "?".
+    # (O urlsplit leria "//x/y" como host "x" e caminho "/y".)
+    caminho = alvo.partition("?")[0]
     categoria: str | None = None
     if caminho in dados.fixas:
         pass
@@ -261,7 +272,7 @@ def resolver(dados: Dados, metodo: str, alvo: str) -> Resposta:
         return erro(404, f"caminho inexistente: {caminho}")
 
     if metodo not in METODOS_PERMITIDOS:
-        return erro(405, f"método {metodo} não permitido; use GET", ("Allow", ALLOW))
+        return erro(405, f"método {metodo} não permitido; use GET ou HEAD", ("Allow", ALLOW))
     if categoria is None:
         return dados.fixas[caminho]
     if categoria in dados.por_categoria:
@@ -396,14 +407,27 @@ def executar(entrada: Path, porta: int) -> None:
     # Explícito também para o SIGTERM: no container, o Python é o PID 1
     # (run.sh faz exec), e o PID 1 ignora o SIGTERM sem um handler.
     anteriores = {s: signal.signal(s, ao_sinal) for s in (signal.SIGTERM, signal.SIGINT)}
-    laco = threading.Thread(target=servidor.serve_forever, name="api-laco", daemon=True)
+    falhas: list[BaseException] = []
+
+    def atender() -> None:
+        # Uma exceção no laço iria para o threading.excepthook, que imprime no
+        # stderr sem passar pelo logger; aqui ela é registrada e repassada.
+        try:
+            servidor.serve_forever()
+        except BaseException as falha:  # noqa: BLE001
+            log.exception("o laço do servidor falhou")
+            falhas.append(falha)
+
+    laco = threading.Thread(target=atender, name="api-laco", daemon=True)
     try:
         laco.start()
         log.info("API pronta em http://%s:%d (carga e abertura em %.2f s)",
                  servidor.server_name, servidor.server_port, time.perf_counter() - inicio)
         while not parar.wait(timeout=1.0):
             if not laco.is_alive():
-                raise RuntimeError("o laço do servidor terminou sem pedido de encerramento")
+                raise RuntimeError(
+                    "o laço do servidor terminou sem pedido de encerramento"
+                ) from (falhas[0] if falhas else None)
     finally:
         for sinal, anterior in anteriores.items():
             signal.signal(sinal, anterior)
