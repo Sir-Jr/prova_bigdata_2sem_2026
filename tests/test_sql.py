@@ -13,6 +13,7 @@ import pytest
 
 from mercadofacil import cli
 from mercadofacil.estagios import sql
+from mercadofacil.spark import sessao_spark
 
 AMOSTRA = Path(__file__).resolve().parents[1] / "data" / "amostra"
 FONTE = Path(sql.__file__)
@@ -43,8 +44,8 @@ def saidas_amostra(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[l
 def test_codigo_agrega_em_sql_e_nao_na_api_de_dataframe() -> None:
     codigo = FONTE.read_text(encoding="utf-8")
     consulta = sql.CONSULTA_RECEITA_POR_CATEGORIA.upper()
-    for exigido in ("JOIN", "WHERE E.EVENT_TYPE = 'PURCHASE'", "GROUP BY", "SUM(E.PRICE)",
-                    "ORDER BY"):
+    for exigido in ("JOIN", "WHERE E.EVENT_TYPE = 'PURCHASE'", "GROUP BY",
+                    "SUM(TRY_CAST(E.PRICE AS DOUBLE))", "ORDER BY"):
         assert exigido in consulta, exigido
     assert "ROUND" not in consulta, "o arredondamento é feito uma vez, no Python"
     # Pela árvore sintática: ", ".join(...) sobre texto não é join de DataFrame.
@@ -94,6 +95,8 @@ def test_dados_sujos_duplicata_orfaos_nulos_e_ordem(
         {"product_id": 4, "category": None},
         {"product_id": 5, "category": ""},
         {"product_id": 6, "category": "brinquedos"},
+        {"product_id": None, "category": "moda"},  # sem id: não é duplicata
+        {"product_id": None, "category": "moda"},
     ]
     def compra(pid: int, preco: float | None) -> dict:
         return {"product_id": pid, "event_type": "purchase", "price": preco}
@@ -111,17 +114,40 @@ def test_dados_sujos_duplicata_orfaos_nulos_e_ordem(
     with caplog.at_level(logging.INFO, logger="mercadofacil.sql"):
         resultado = _rodar(origem, tmp_path / "saida.csv")
 
-    # Ordem de code point, a mesma do sorted() do Python: Z < m < á.
+    # Ordem de code point, a mesma do sorted() do Python: Z < b < m < á.
+    # brinquedos só tem compra sem preço: entra com a receita conhecida, 0.00.
     assert resultado == [
-        ["category", "revenue"], ["Zeta", "5.00"], ["moda", "10.30"], ["ágape", "2.50"],
+        ["category", "revenue"], ["Zeta", "5.00"], ["brinquedos", "0.00"],
+        ["moda", "10.30"], ["ágape", "2.50"],
     ]
     assert [linha[0] for linha in resultado[1:]] == sorted(linha[0] for linha in resultado[1:])
     for trecho in (
-        "1 linhas de product_id duplicado", "1 compras de produto fora do catálogo",
+        "1 linhas de product_id duplicado", "2 produtos sem product_id",
+        "1 compras de produto fora do catálogo",
         "2 compras de produto sem categoria", "2 compras sem price",
-        "1 categorias só com compras sem preço", "estratégia de join: BroadcastHashJoin",
+        "1 categorias só com compras sem preço (receita conhecida 0.00)",
+        "estratégia de join: BroadcastHashJoin",
     ):
         assert trecho in caplog.text, trecho
+
+
+@pytest.mark.parametrize("ansi", ["false", "true"])
+def test_price_em_texto_vira_null_com_ou_sem_ansi(ansi: str, tmp_path: Path) -> None:
+    # Parquet com price em texto: sem o TRY_CAST, o ANSI ligado daria erro.
+    pasta = tmp_path / "bruto"
+    pasta.mkdir()
+    pd.DataFrame([
+        {"product_id": 1, "event_type": "purchase", "price": "10.5"},
+        {"product_id": 1, "event_type": "purchase", "price": "abc"},
+        {"product_id": 1, "event_type": "purchase", "price": None},
+    ]).to_parquet(pasta / "events.parquet")
+    pd.DataFrame([{"product_id": 1, "category": "moda"}]).to_parquet(pasta / "products.parquet")
+    with sessao_spark("teste-ansi") as spark:
+        spark.conf.set("spark.sql.ansi.enabled", ansi)
+        sql.registrar_views(spark, pasta)
+        assert sql.receita_por_categoria(spark) == [("moda", 10.5)]
+        diagnostico = sql.diagnosticar(spark)
+    assert diagnostico["precos_invalidos"] == 1 and diagnostico["compras_sem_preco"] == 1
 
 
 def test_sem_compras_grava_so_cabecalho(tmp_path: Path) -> None:

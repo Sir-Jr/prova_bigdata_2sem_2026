@@ -50,21 +50,24 @@ produtos_unicos AS (
 
 # A consulta do contrato. Regras de dados sujos (as mesmas do stream/nosql/rdd):
 # - categoria nula ou vazia fica fora (como no nosql);
-# - price nulo não soma (semântica do SUM); se todas as compras de uma
-#   categoria estiverem sem preço, a soma é NULL e a linha sai (HAVING);
+# - price inválido vira NULL de forma explícita (TRY_CAST), igual com o ANSI
+#   ligado (padrão do Spark 4) ou desligado (padrão do 3.5); sem ele, um price
+#   em texto dependeria de cast implícito e daria erro com o ANSI ligado;
+# - price nulo não soma; categoria só com compras sem preço aparece com a
+#   receita conhecida, 0 (COALESCE), como o usuário no rdd;
 # - sem ROUND: o arredondamento é feito uma vez, em formatar_2casas, porque o
 #   ROUND do Spark é half-up e o f"{x:.2f}" do contrato é half-even;
 # - ORDER BY de texto no Spark compara bytes UTF-8 = ordem de code point,
 #   a mesma do sorted() do Python.
 CONSULTA_RECEITA_POR_CATEGORIA = f"""
 WITH {_PRODUTOS_UNICOS}
-SELECT p.category AS category, SUM(e.price) AS revenue
+SELECT p.category AS category,
+       COALESCE(SUM(TRY_CAST(e.price AS DOUBLE)), 0) AS revenue
 FROM events AS e
 JOIN produtos_unicos AS p ON e.product_id = p.product_id
 WHERE e.event_type = 'purchase'
   AND p.category IS NOT NULL AND p.category <> ''
 GROUP BY p.category
-HAVING SUM(e.price) IS NOT NULL
 ORDER BY p.category
 """
 
@@ -73,14 +76,16 @@ CONSULTA_DIAGNOSTICO = f"""
 WITH {_PRODUTOS_UNICOS},
 compras AS (SELECT * FROM events WHERE event_type = 'purchase'),
 por_categoria AS (
-    SELECT p.category, SUM(c.price) AS receita
+    SELECT p.category, SUM(TRY_CAST(c.price AS DOUBLE)) AS receita
     FROM compras AS c JOIN produtos_unicos AS p ON c.product_id = p.product_id
     WHERE p.category IS NOT NULL AND p.category <> ''
     GROUP BY p.category
 )
 SELECT
-    (SELECT COUNT(*) - COUNT(DISTINCT product_id) FROM products)
+    (SELECT COUNT(product_id) - COUNT(DISTINCT product_id) FROM products)
         AS produtos_duplicados,
+    (SELECT COUNT(*) - COUNT(product_id) FROM products)
+        AS produtos_sem_id,
     (SELECT COUNT(*) FROM compras AS c
         LEFT JOIN produtos_unicos AS p ON c.product_id = p.product_id
         WHERE p.product_id IS NULL)
@@ -91,16 +96,21 @@ SELECT
         AS compras_sem_categoria,
     (SELECT COUNT(*) FROM compras WHERE price IS NULL)
         AS compras_sem_preco,
+    (SELECT COUNT(*) FROM compras
+        WHERE price IS NOT NULL AND TRY_CAST(price AS DOUBLE) IS NULL)
+        AS precos_invalidos,
     (SELECT COUNT(*) FROM por_categoria WHERE receita IS NULL)
         AS categorias_sem_receita
 """
 
 _DESCRICAO_DIAGNOSTICO = {
     "produtos_duplicados": "linhas de product_id duplicado no catálogo (fica a primeira)",
+    "produtos_sem_id": "produtos sem product_id no catálogo (não casam com nada)",
     "compras_sem_produto": "compras de produto fora do catálogo (fora da receita)",
     "compras_sem_categoria": "compras de produto sem categoria (fora da receita)",
     "compras_sem_preco": "compras sem price (não somam)",
-    "categorias_sem_receita": "categorias só com compras sem preço (fora da saída)",
+    "precos_invalidos": "compras com price inválido (viram null, não somam)",
+    "categorias_sem_receita": "categorias só com compras sem preço (receita conhecida 0.00)",
 }
 
 
