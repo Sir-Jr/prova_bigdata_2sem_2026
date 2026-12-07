@@ -498,6 +498,30 @@ def etapa_silver(spark: Any, raw: str, saida: str) -> dict[str, Any]:
     return metricas
 
 
+def gravar_copia_sem_particao(spark: Any, saida: str, destino: str) -> dict[str, int]:
+    """Grava a silver de eventos de novo, **sem partição**, para a comparação no Athena.
+
+    Lê a silver **gravada** (os mesmos dados) e escreve com o mesmo motor, o
+    mesmo formato e a mesma compressão (Parquet snappy, padrão do Spark), em
+    ``k`` arquivos, com ``k`` = nº de arquivos da versão particionada. Assim,
+    a única diferença entre as duas tabelas é a partição: aqui, cada arquivo
+    mistura todos os meses (``repartition`` round-robin), e o ``ano_mes`` é
+    uma coluna comum. Um CTAS no Athena mudaria mais de um fator (compressão
+    padrão GZIP) e cria no máximo 100 partições.
+    """
+    from pyspark.sql import functions as F
+
+    particionada = spark.read.parquet(_caminho(saida, "silver", "events"))
+    arquivos = len(particionada.inputFiles())
+    copia = particionada.withColumn("ano_mes", F.col("ano_mes").cast("string"))
+    copia.repartition(arquivos).write.mode("overwrite").parquet(destino)
+    gravada = spark.read.parquet(destino)
+    resultado = {"arquivos": len(gravada.inputFiles()), "registros": gravada.count()}
+    log.info("cópia sem partição em %s: %d registros em %d arquivos (a particionada tem "
+             "%d arquivos)", destino, resultado["registros"], resultado["arquivos"], arquivos)
+    return resultado
+
+
 def etapa_gold(spark: Any, saida: str) -> dict[str, Any]:
     """Etapa 2: silver gravada → 2 tabelas gold.
 
@@ -550,6 +574,9 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ETL raw → silver → gold da MercadoFacil")
     parser.add_argument("--raw", required=True, help="prefixo com events.jsonl e products.parquet")
     parser.add_argument("--saida", required=True, help="prefixo de saída das camadas")
+    parser.add_argument("--copia-sem-particao", default=None,
+                        help="opcional: prefixo para gravar a silver de eventos sem partição "
+                             "(comparação de organização física no Athena)")
     args, ignorados = parser.parse_known_args(argv)
     if ignorados:
         log.info("argumentos ignorados (injetados pelo Glue): %s", " ".join(ignorados))
@@ -566,6 +593,9 @@ def main(argv: list[str] | None = None) -> int:
              .config("spark.ui.showConsoleProgress", "false").getOrCreate())
     spark.sparkContext.setLogLevel("ERROR")
     metricas = etapa_silver(spark, args.raw, args.saida)
+    if args.copia_sem_particao:
+        metricas["copia_sem_particao"] = gravar_copia_sem_particao(
+            spark, args.saida, args.copia_sem_particao)
     metricas["gold"] = etapa_gold(spark, args.saida)
     gravar_metricas(spark, args.saida, metricas)
     return 0

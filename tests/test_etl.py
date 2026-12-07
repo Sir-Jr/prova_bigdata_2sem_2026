@@ -439,6 +439,34 @@ class TestBaseSuja:
         assert retrato() == antes  # overwrite: nada duplicado, nada sobrando
 
 
+def test_copia_sem_particao_muda_so_a_particao(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "events.jsonl").write_bytes(BASE_SUJA.read_bytes())
+    gravar_produtos(raw / "products.parquet", [p for p, _ in PRODUTOS_SUJOS])
+    saida, copia = tmp_path / "lake", tmp_path / "analise" / "events_sem_particao"
+    r = rodar_job(raw, saida, "--copia-sem-particao", str(copia))
+    assert r.returncode == 0, r.stderr[-3000:]
+
+    particionados = sorted((saida / "silver" / "events").glob("ano_mes=*/*.parquet"))
+    sem_particao = sorted(copia.glob("*.parquet"))
+    assert len(sem_particao) == len(particionados) == 2  # mesmo nº de arquivos
+    assert not [p for p in copia.iterdir() if p.is_dir()]  # sem pastas de partição
+    # Mesmos dados (ano_mes vira coluna comum, texto), mesma compressão.
+    assert sorted(json.dumps(_texto(x), sort_keys=True, default=str) for x in ler(copia)) == \
+        sorted(json.dumps(_texto(x), sort_keys=True, default=str)
+               for x in ler(saida / "silver" / "events"))
+    esquema = pq.read_schema(sem_particao[0])
+    assert str(esquema.field("ano_mes").type) == "string"
+    for arquivo in (sem_particao[0], particionados[0]):
+        assert pq.ParquetFile(arquivo).metadata.row_group(0).column(0).compression == "SNAPPY"
+    assert metricas(saida)["copia_sem_particao"] == {"arquivos": 2, "registros": 7}
+
+
+def test_sem_o_argumento_nao_grava_copia(suja: dict[str, Any]) -> None:
+    assert "copia_sem_particao" not in suja["metricas"]
+
+
 def test_esquema_de_produtos_errado_para_o_job(tmp_path: Path) -> None:
     raw = tmp_path / "raw"
     raw.mkdir()

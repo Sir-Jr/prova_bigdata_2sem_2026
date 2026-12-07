@@ -14,9 +14,15 @@ citados estão em `tests/test_etl.py`.
 | quarentena | toda linha recusada, com o texto original e o motivo | Parquet | particionada por `base` (`events`, `products`) |
 | gold | `receita_por_categoria` e `receita_mensal_por_categoria` | Parquet, um arquivo por tabela | sem partição |
 | `_metricas` | contagens por camada e por motivo, em JSON | texto | — |
+| `analise/events_sem_particao` (opcional) | a silver de `events` **gravada**, relida e regravada sem partição, só para a comparação no Athena (`aws-lab/nuvem.md` §3) | Parquet (snappy) | sem partição, mesmo nº de arquivos da particionada; `ano_mes` como coluna comum |
 
 Duas etapas: a etapa 1 lê o raw e grava silver e quarentena; a etapa 2 lê a
 **silver gravada** e grava a gold. A gold nunca lê o raw.
+
+Parâmetros: `--raw` (prefixo com `events.jsonl` e `products.parquet`),
+`--saida` (prefixo das camadas) e, opcional, `--copia-sem-particao` (destino
+da cópia acima; não é uma camada e não entra no invariante). No Glue, os três
+vêm dos argumentos padrão do job (`aws-lab/infra/glue.tf`).
 
 **Escopo da silver.** Só `events` e `products` passam pela silver, porque são
 as bases que a gold usa. `reviews` e `features` ficam no raw (sem consumidor na
