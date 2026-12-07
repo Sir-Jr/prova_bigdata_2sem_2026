@@ -23,7 +23,8 @@ RAIZ = Path(__file__).resolve().parents[1]
 AMOSTRA = RAIZ / "data" / "amostra"
 ARQUIVO_SQL = RAIZ / "docs" / "modelo-dimensional.sql"
 MARCADOR = "-- ============================================================= CONSULTA ANALÍTICA"
-VALIDO_ATE = "9999-12-31"
+VALIDO_ATE = "9999-12-31 00:00:00"
+FORMATO_TS = "%Y-%m-%d %H:%M:%S"  # literal TIMESTAMP do SQL ANSI
 TIPOS = ("view", "add_to_cart", "purchase")
 
 
@@ -50,8 +51,8 @@ def _carregar(con: sqlite3.Connection) -> None:
         [(int(d.strftime("%Y%m%d")), d.isoformat(), d.year, d.month, d.day, d.isoweekday())
          for d in datas],
     )
-    # Primeira carga: valido_de = data do primeiro evento da fonte.
-    inicio = datas[0].isoformat()
+    # Primeira carga: valido_de = instante do primeiro evento da fonte.
+    inicio = _data(int(eventos["ts"].min())).strftime(FORMATO_TS)
     sk_produto = {}
     for sk, p in enumerate(produtos.sort_values("product_id").itertuples(), start=1):
         sk_produto[p.product_id] = sk
@@ -73,7 +74,7 @@ def _carregar(con: sqlite3.Connection) -> None:
         con.execute(
             "INSERT INTO fato_evento VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
             (e.event_id, *chaves, TIPOS.index(e.event_type) + 1,
-             momento.isoformat(), float(e.price)),
+             momento.strftime(FORMATO_TS), float(e.price)),
         )
         if e.event_type == "purchase":
             con.execute("INSERT INTO fato_compra VALUES (?, ?, ?, ?, ?)",
@@ -187,3 +188,55 @@ def test_sqlite_nao_prova_os_tipos(con: sqlite3.Connection) -> None:
     con.execute("INSERT INTO dim_usuario VALUES (500, 'não é inteiro')")
     assert con.execute("SELECT typeof(user_id) FROM dim_usuario WHERE sk_usuario = 500") \
         .fetchone() == ("text",)
+
+
+# ------------------------------------------------------------------ SCD tipo 2
+# Busca da versão vigente no instante do evento (modelo-dimensional.md §3).
+BUSCA_VERSAO = """
+SELECT e.event_id, COUNT(p.sk_produto) AS versoes, MIN(p.category) AS category
+FROM eventos_fonte e
+LEFT JOIN dim_produto p
+  ON p.product_id = e.product_id
+ AND p.valido_de <= e.ts AND e.ts < p.valido_ate
+GROUP BY e.event_id ORDER BY e.event_id
+"""
+# A regra anterior (DATE, intervalo fechado), mantida só para mostrar o erro.
+BUSCA_FECHADA_POR_DATA = """
+SELECT e.event_id, COUNT(p.sk_produto) AS versoes
+FROM eventos_fonte e
+JOIN dim_produto p
+  ON p.product_id = e.product_id
+ AND DATE(e.ts) BETWEEN DATE(p.valido_de) AND DATE(p.valido_ate)
+GROUP BY e.event_id ORDER BY e.event_id
+"""
+
+
+def test_scd2_mudanca_no_meio_do_dia_nao_conta_em_dobro(con: sqlite3.Connection) -> None:
+    """O produto 1 muda de moda para casa às 14:30 de 10/03."""
+    mudanca = "2024-03-10 14:30:00"
+    con.executemany(
+        "INSERT INTO dim_produto VALUES (?, 1, ?, 'marca', 't', 10.00, ?, ?, ?)",
+        [(1, "moda", "2024-01-01 00:00:00", mudanca, 0),   # fechada no instante da mudança
+         (2, "casa", mudanca, VALIDO_ATE, 1)],
+    )
+    con.execute("CREATE TEMP TABLE eventos_fonte (event_id TEXT, product_id INTEGER, ts TEXT)")
+    con.executemany("INSERT INTO eventos_fonte VALUES (?, 1, ?)", [
+        ("e1", "2024-03-10 09:00:00"),   # antes da mudança, no mesmo dia
+        ("e2", mudanca),                 # no instante exato: já é a versão nova
+        ("e3", "2024-03-10 16:00:00"),   # depois da mudança, no mesmo dia
+        ("e4", "2024-02-01 12:00:00"),   # outro dia, só a versão antiga
+    ])
+    assert con.execute(BUSCA_VERSAO).fetchall() == [
+        ("e1", 1, "moda"), ("e2", 1, "casa"), ("e3", 1, "casa"), ("e4", 1, "moda"),
+    ]
+    # Com DATE e intervalo fechado, os três eventos do dia da mudança casam
+    # com as duas versões: a receita desse dia contaria em dobro.
+    assert con.execute(BUSCA_FECHADA_POR_DATA).fetchall() == [
+        ("e1", 2), ("e2", 2), ("e3", 2), ("e4", 1),
+    ]
+
+
+def test_scd2_recusa_intervalo_vazio(con: sqlite3.Connection) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        con.execute("INSERT INTO dim_produto VALUES (1, 1, 'moda', 'b', 't', 1.00, "
+                    "'2024-03-10 14:30:00', '2024-03-10 14:30:00', 1)")

@@ -24,6 +24,12 @@ CREATE TABLE dim_tempo (
 
 -- Produto, com chave substituta e estrutura de SCD tipo 2: uma linha por
 -- versão do produto. A chave natural (product_id) fica como atributo.
+-- Vigência em INSTANTE (TIMESTAMP), no intervalo SEMIABERTO
+-- [valido_de, valido_ate): um evento pertence à versão se
+-- valido_de <= ts < valido_ate. A versão antiga fecha com valido_ate igual ao
+-- valido_de da nova (o mesmo instante), então cada instante cai em exatamente
+-- uma versão. Com DATE e intervalo fechado, um evento do dia da mudança
+-- casaria com as duas versões e contaria em dobro.
 CREATE TABLE dim_produto (
     sk_produto      INTEGER        NOT NULL PRIMARY KEY,
     product_id      INTEGER        NOT NULL,             -- chave natural
@@ -31,11 +37,11 @@ CREATE TABLE dim_produto (
     brand           VARCHAR(50)    NOT NULL,
     title           VARCHAR(200),
     preco_catalogo  DECIMAL(12, 2) NOT NULL,
-    valido_de       DATE           NOT NULL,
-    valido_ate      DATE           NOT NULL,             -- 9999-12-31 na versão atual
+    valido_de       TIMESTAMP      NOT NULL,             -- início, incluído
+    valido_ate      TIMESTAMP      NOT NULL,             -- fim, excluído; 9999-12-31 00:00:00 na atual
     atual           SMALLINT       NOT NULL CHECK (atual IN (0, 1)),
     UNIQUE (product_id, valido_de),
-    CHECK (valido_de <= valido_ate)
+    CHECK (valido_de < valido_ate)                       -- intervalo semiaberto não vazio
 );
 
 -- Usuário: a fonte só tem o id. Fica como dimensão para receber atributos

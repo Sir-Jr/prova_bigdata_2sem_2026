@@ -69,23 +69,39 @@ continuar na categoria em que foi vendida.
 | Estratégia | Efeito quando um produto muda de `moda` para `casa` |
 |---|---|
 | SCD tipo 1 (sobrescreve) | Toda a receita histórica do produto passa para `casa`, inclusive a vendida quando ele era `moda` |
-| **SCD tipo 2** (nova versão) | Entra uma linha nova (nova `sk_produto`, `valido_de` = data da mudança, `atual = 1`); a antiga é fechada (`valido_ate`, `atual = 0`). Os eventos antigos continuam apontando para a versão `moda` |
+| **SCD tipo 2** (nova versão) | Entra uma linha nova (nova `sk_produto`, `valido_de` = instante da mudança, `atual = 1`); a antiga é fechada (`valido_ate` = o mesmo instante, `atual = 0`). Os eventos antigos continuam apontando para a versão `moda` |
 
 Com a chave natural (`product_id`) como PK, o tipo 2 é impossível: não
 cabem duas versões do mesmo produto.
 
 **Como a carga funcionaria:**
-- **Primeira carga:** uma versão por produto, com `valido_de` = data do
-  primeiro evento da fonte, `valido_ate = 9999-12-31` e `atual = 1`.
+- **Vigência em instante e intervalo semiaberto:** `valido_de` e
+  `valido_ate` são `TIMESTAMP`, e a versão vale em `[valido_de, valido_ate)`:
+  o início entra e o fim não. A versão antiga fecha com `valido_ate` igual ao
+  `valido_de` da nova, então cada instante pertence a exatamente uma versão.
+  O `CHECK (valido_de < valido_ate)` recusa um intervalo vazio.
+- **Primeira carga:** uma versão por produto, com `valido_de` = instante do
+  primeiro evento da fonte, `valido_ate = 9999-12-31 00:00:00` e
+  `atual = 1`.
 - **Cargas seguintes:**
   1. Compara o retrato novo de `products` com as linhas `atual = 1`, pela
      chave natural, nos atributos rastreados (`category`, `brand`).
-  2. Quando há diferença, fecha a versão antiga e insere a nova.
-  3. A fato encontra a versão certa pela chave natural, com o `ts` do
-     evento entre `valido_de` e `valido_ate`.
+  2. Quando há diferença, fecha a versão antiga (`valido_ate` = instante
+     da carga, `atual = 0`) e insere a nova (`valido_de` = o mesmo
+     instante).
+  3. A fato encontra a versão certa pela chave natural, com
+     `valido_de <= ts AND ts < valido_ate`.
 
-**Limite:** a estrutura está pronta, mas **a fonte atual não exercita o
-SCD**. O `products` é um retrato único, sem histórico, e o gerador nunca muda
+**Por que não `DATE` com intervalo fechado** (a primeira versão deste
+modelo): se o produto muda às 14:30, a versão antiga fecha em `2024-03-10`
+e a nova abre em `2024-03-10`. Um evento desse dia casa com as duas versões
+e conta em dobro, receita inclusive. O teste
+`test_scd2_mudanca_no_meio_do_dia_nao_conta_em_dobro` mostra os dois casos:
+na regra atual, eventos às 09:00, às 14:30 e às 16:00 do dia da mudança caem
+em uma versão cada (`moda`, `casa`, `casa`); na regra antiga, em duas.
+
+**Limite:** a estrutura está pronta, e a regra de vigência é testada com
+uma mudança simulada, mas **a fonte atual não exercita o SCD**. O `products` é um retrato único, sem histórico, e o gerador nunca muda
 a categoria de um produto. Todas as versões carregadas são a primeira.
 
 ## 4. Medidas
@@ -172,7 +188,7 @@ fonte não registra.
 - A pergunta continua boa para dado real, e o modelo continua necessário
   para respondê-la: exige o grão evento e a `dim_tipo_evento`.
 
-**O que o teste prova** (`tests/test_modelo_dimensional.py`, 6 testes):
+**O que o teste prova** (`tests/test_modelo_dimensional.py`, 8 testes):
 1. o DDL executa e cria as 7 tabelas;
 2. PK, UNIQUE (chave natural e versão do SCD), FK (`PRAGMA foreign_keys =
    ON`) e CHECK recusam dados inválidos;
@@ -181,6 +197,10 @@ fonte não registra.
    (1816,26);
 4. a consulta dá o mesmo resultado que um cálculo independente em pandas;
 5. o ticket médio sem a `fato_compra` sai dividido por 10.
+6. a vigência do SCD 2 em `[valido_de, valido_ate)` põe cada evento do dia
+   de uma mudança simulada em uma única versão, e o `CHECK` recusa um
+   intervalo vazio. O teste também mostra que a regra antiga (`DATE`,
+   intervalo fechado) contaria esses eventos em dobro.
 
 **O que ele não prova:** os tipos. O SQLite usa **afinidade de tipo**:
 `DECIMAL(12, 2)` vira `REAL` (ponto flutuante), e uma coluna `INTEGER`
