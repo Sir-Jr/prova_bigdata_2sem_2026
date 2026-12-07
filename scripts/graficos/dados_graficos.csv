@@ -1,0 +1,13 @@
+grafico,base,serie,rotulo,valor
+g1,amostra,pct_share,livros,48.76
+g1,amostra,pct_share,eletronicos,37.42
+g1,amostra,pct_share,moda,13.83
+g2,amostra,modelo,acuracia,0.9444
+g2,amostra,linha_de_base,acuracia,0.8889
+g1,escala,pct_share,casa,20.20
+g1,escala,pct_share,eletronicos,20.18
+g1,escala,pct_share,moda,20.12
+g1,escala,pct_share,livros,19.84
+g1,escala,pct_share,esporte,19.66
+g2,escala,modelo,acuracia,0.8112
+g2,escala,linha_de_base,acuracia,0.9000
