@@ -155,6 +155,11 @@ class TestValidarEvento:
         assert (r["user_id"], r["ts"], r["price"], r["ano_mes"]) == (7, 1704067200, "10.00",
                                                                       "2024-01")
 
+    def test_event_id_com_espacos_nao_e_padronizado(self) -> None:
+        com_espaco = self._evento(event_id=" evt-1")
+        assert com_espaco["motivos"] == [] and com_espaco["event_id"] == " evt-1"
+        assert com_espaco["conteudo"] != self._evento(event_id="evt-1")["conteudo"]
+
     def test_bom_no_inicio(self) -> None:
         assert etl.validar_evento("﻿" + json.dumps(self.VALIDO))["motivos"] == []
 
@@ -374,6 +379,11 @@ class TestBaseSuja:
         assert dois["motivo"] == "PRECO_INVALIDO"
         assert dois["motivos"] == ["PRECO_INVALIDO", "TS_AUSENTE"]
         assert dois["linha_original"] in linhas  # texto exato, sem reformatar
+        # Produto com categoria nula: a chave aparece com null (não é omitida).
+        (sem_categoria,) = [q for q in quarentena if q["base"] == "products"
+                            and json.loads(q["linha_original"])["product_id"] == 2003]
+        assert json.loads(sem_categoria["linha_original"])["category"] is None
+        assert '"category":null' in sem_categoria["linha_original"]
         conflito = [q for q in quarentena if '"evt-conf"' in q["linha_original"]]
         assert len(conflito) == 2 and {q["motivo"] for q in conflito} == {
             "EVENT_ID_CONFLITANTE"}
@@ -390,6 +400,13 @@ class TestBaseSuja:
             {"category": "moda", "revenue": "20.50", "compras": 1},
         ]
         assert suja["metricas"]["gold"]["compras_sem_produto"] == 1
+
+    def test_tipos_da_gold_sem_estreitar(self, suja: dict[str, Any]) -> None:
+        # decimal(22, 2) é o tipo do SUM sobre decimal(12, 2): um cast mais
+        # estreito viraria null em silêncio num estouro (ANSI desligado).
+        for tabela in ("receita_por_categoria", "receita_mensal_por_categoria"):
+            esquema = pq.read_schema(next((suja["saida"] / "gold" / tabela).glob("*.parquet")))
+            assert str(esquema.field("revenue").type) == "decimal128(22, 2)"
 
     def test_gold_receita_mensal(self, suja: dict[str, Any]) -> None:
         gold = sorted((_texto(x) for x in ler(

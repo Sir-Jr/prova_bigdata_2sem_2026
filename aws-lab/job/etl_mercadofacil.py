@@ -45,7 +45,11 @@ COMPRA = "purchase"
 # Preço guardado como decimal(12, 2): até 9.999.999.999,99.
 PRECO_PRECISAO, PRECO_ESCALA = 12, 2
 PRECO_MAXIMO = Decimal(10) ** (PRECO_PRECISAO - PRECO_ESCALA)
-RECEITA_PRECISAO = 18
+# Receita: o tipo que o próprio SUM dá a um decimal(12, 2), decimal(22, 2).
+# Não estreitar: com o ANSI desligado (padrão no 3.3 e no 3.5), um cast que
+# estoura vira null em silêncio (medido: 1.000.001 × 9.999.999.999,99 em
+# decimal(18, 2) dá null).
+RECEITA_PRECISAO = PRECO_PRECISAO + 10
 LONG_MIN, LONG_MAX = -(2 ** 63), 2 ** 63 - 1
 # Maior epoch que ainda cabe num datetime (9999-12-31T23:59:59Z).
 TS_MAXIMO = 253_402_300_799
@@ -215,6 +219,8 @@ def validar_evento(linha: str) -> dict[str, Any]:
     elif tipo != TEXTO:
         motivos.append("EVENT_ID_INVALIDO")  # número não vira texto (regra do review_id)
     else:
+        # Sem padronizar (mesma regra do event_type e do review_id do nlp):
+        # " evt-1" é guardado como está e é outro id que "evt-1".
         event_id = valor
 
     ids = {}
@@ -394,7 +400,10 @@ def classificar_produtos(spark: Any, raw: str) -> Any:
         .withColumn("motivos", F.when(F.col("_n") > 1, F.array_union(
             F.array(F.lit("PRODUCT_ID_DUPLICADO")), F.col("r.motivos")))
             .otherwise(F.col("r.motivos")))
-        .withColumn("linha_original", F.to_json(F.struct(*colunas)))
+        # ignoreNullFields=false: sem isso o to_json omite a chave de um campo
+        # nulo, e a linha original não mostraria que a coluna existia e era nula.
+        .withColumn("linha_original", F.to_json(F.struct(*colunas),
+                                                {"ignoreNullFields": "false"}))
         .withColumn("price_validado", F.col("r.price"))
     )
     return classificados.withColumn(
@@ -505,7 +514,7 @@ def etapa_gold(spark: Any, saida: str) -> dict[str, Any]:
                .join(produtos.select("product_id", "category"), "product_id", "left"))
     sem_produto = compras.where(F.col("category").isNull()).count()
     compras = compras.where(F.col("category").isNotNull())
-    receita = F.sum("price").cast(f"decimal({RECEITA_PRECISAO},2)")
+    receita = F.sum("price")  # decimal(22, 2), sem cast (ver RECEITA_PRECISAO)
 
     por_categoria = (compras.groupBy("category")
                      .agg(receita.alias("revenue"), F.count(F.lit(1)).alias("compras"))
@@ -563,4 +572,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Só levanta SystemExit quando há erro: um SystemExit(0) poderia ser lido
+    # como falha pelo Glue (não confirmado; conferir na primeira execução).
+    codigo = main()
+    if codigo:
+        sys.exit(codigo)
