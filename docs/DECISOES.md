@@ -50,16 +50,19 @@ mesmas em todos os estágios, e as de normalização ficam num lugar só
 | Linha vazia no JSONL | Ignorada: não é um registro | `stream`, `rdd`, `nlp` |
 | BOM (`\ufeff`) no início do arquivo | Lido com `utf-8-sig`: o BOM não cola no primeiro campo (no CSV, cairia no nome da coluna `category`) | `wordcount`, `nlp`, `dw`, `viz` |
 | Soma das receitas ≤ 0 no `viz` | A participação não tem sentido: `pct_share = 0.00` em todas as linhas, com aviso. Com soma > 0 e alguma receita negativa, vale a fórmula do contrato (pode passar de 100 ou ficar negativa), com aviso | `viz` |
-| Domínio do preço (negativo, mais de 2 casas) | **Não validado nos estágios**: a normalização só converte o tipo. A regra de domínio (preço ≥ 0, no máximo 2 casas) é qualidade de dado e vai para a silver (B11), com quarentena e motivo | — (B11); no `dw`, receita negativa entra no ranking como está, com aviso |
+| Domínio do preço (negativo, mais de 2 casas) | **Não validado nos estágios**: a normalização só converte o tipo. Na **silver** (job de ETL), preço ≥ 0 (o 0 é válido) e no máximo 2 casas no valor; negativo vai para a quarentena com `PRECO_NEGATIVO`, mais de 2 casas com `PRECO_MAIS_DE_2_CASAS` (`aws-lab/REGRAS_SILVER.md`) | silver; nos estágios, nenhum; no `dw`, receita negativa entra no ranking como está, com aviso |
+| Silver × `sql` (preço inválido, linha que não é JSON etc.) | O `sql` transforma o campo inválido em nulo e mantém a compra; a silver **recusa a linha** e a manda para a quarentena com motivo (o contrato da silver pede validação com quarentena). A gold aplica a regra de cálculo do `sql` sobre a silver: com entrada limpa as duas são iguais (testado); com entrada suja, a diferença são exatamente as compras na quarentena | job de ETL × `sql` |
 
 No `ml`, o critério é outro: **nenhuma regra muda quais linhas entram no
 `train_test_split`**. Corrigir um valor (virar `NaN`) é permitido; descartar
 ou deduplicar linhas não, porque mudaria a divisão e deixaria a acurácia
 incomparável sem aviso. Quando só descartar resolveria (rótulo), o estágio falha.
 
-A padronização de texto (caixa, espaços, acentos) e a quarentena com motivo
-por linha ficam para a camada silver (B11). Por isso o `nlp` compara o token
-cru com o léxico, sem normalizar (ver a seção NLP).
+A quarentena com motivo por linha fica na camada silver (job de ETL). A
+silver **não** padroniza caixa nem espaços do `event_type`: o `sql` compara
+`'purchase'` exato, e "recuperar" um `PURCHASE` faria a gold contar uma compra
+que o `sql` não conta; o valor fora do domínio vai para a quarentena. O `nlp`
+também compara o token cru com o léxico, sem normalizar (ver a seção NLP).
 
 ---
 
@@ -1174,9 +1177,149 @@ cru com o léxico, sem normalizar (ver a seção NLP).
 
 ## Nuvem (AWS)
 Uma entrada para cada decisão abaixo, com os mesmos campos:
-- Alternativa ao recurso bloqueado para criar o bucket
+- Alternativa ao recurso bloqueado para criar o bucket (B12)
 - Definição e propósito de cada camada (`raw`, `silver`, `gold`)
 - Regras de validação da silver e tratamento dos rejeitados
 - Escolha das tabelas gold
-- Tipo e número de workers do job
-- Organização física dos dados comparada no Athena
+- Tipo e número de workers do job (B13)
+- Organização física dos dados comparada no Athena (B12/B13)
+
+As regras completas, com código de motivo, exemplo e teste de cada uma, estão
+em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
+
+### Um script, duas trilhas (Spark 3.5.1 local × Glue 4.0)
+- **Problema:** o mesmo job precisa rodar no container da prova (Spark 3.5.1,
+  sem `awsglue`) e no Glue 4.0 (Spark 3.3), e o teste local não pode passar por
+  usar algo que só existe na 3.5.
+- **Escolha:** `SparkSession.builder.getOrCreate()` comum (no Glue, devolve a
+  sessão que ele criou), parâmetros com `argparse.parse_known_args` (ignora os
+  argumentos que o Glue injeta) e script **autocontido**, sem importar o pacote
+  `mercadofacil`. A suíte `tests/test_etl.py` roda nas duas versões: na imagem
+  da prova e numa imagem de teste com `pyspark==3.3.0`
+  (`aws-lab/scripts/imagem_spark33/`, fora da raiz, como a dos gráficos).
+- **Alternativas consideradas:** `GlueContext` e `DynamicFrame` (não existem
+  no container; exigiriam a imagem oficial do Glue); importar o pacote com
+  `--extra-py-files` (mais um artefato a enviar e versionar no S3).
+- **Por que a escolha:** não usamos catálogo, bookmarks nem DynamicFrame, os
+  três motivos para precisar do `GlueContext`. Medido: 129 testes passam no
+  3.5.1; no 3.3, 127 passam e 2 são pulados (os de equivalência com o `sql`,
+  que é o estágio da imagem da prova).
+- **Limitações e riscos:** a imagem 3.3 fixa a versão do Spark, não o ambiente
+  do Glue (versão do Java, bibliotecas da AWS, conector do S3); a leitura e a
+  escrita em `s3://` só são exercitadas no B13. As regras existem em dois
+  lugares (job e `normalizacao.py`): um teste de paridade passa os mesmos
+  casos pelos dois, e as diferenças intencionais ficam listadas nele (domínio:
+  negativo, mais de 2 casas, fora do long; e `1.0000000000000001`, que o float
+  arredonda para inteiro e o job, lendo o texto exato, recusa).
+- **O que mudaria:** com bookmarks (carga incremental) ou o catálogo como
+  origem, o `GlueContext` passaria a valer a dependência.
+
+### Camadas (`raw`, `silver`, quarentena, `gold`)
+- **Problema:** separar o dado como chegou do dado confiável e do dado de
+  negócio, sem perder nenhuma linha e permitindo reprocessar.
+- **Escolha:** `raw` com tudo o que o gerador produziu, sem alteração; `silver`
+  só de `events` (do `.jsonl`) e `products` (do `.parquet`), em Parquet tipado,
+  `events` particionada por `ano_mes`; `quarentena` com uma linha por registro
+  recusado (texto original, `motivo` e `motivos`), particionada por `base`;
+  `gold` com duas tabelas. Etapa 1: raw → silver + quarentena; etapa 2: silver
+  **gravada** → gold. Escrita com `overwrite` (rodar de novo dá o mesmo
+  resultado: testado, inclusive a lista de arquivos).
+- **Alternativas consideradas:** ler o `products.json`; partição de `events`
+  por dia ou por `event_type`; `reviews` e `features` também na silver.
+- **Por que a escolha:**
+  - O `products.json` é um array indentado: o Spark só o lê com `multiLine`,
+    como uma unidade (250.000 produtos em escala, um erro perde todos). O
+    Parquet já vem tipado e paraleliza.
+  - `ano_mes`: 5 M de eventos a 1 por minuto cobrem cerca de 9,5 anos, ~115
+    partições; por dia seriam ~3.470 partições de arquivos pequenos; por
+    `event_type`, 3 partições desbalanceadas. Medido no volume de 100.000:
+    3 partições, 598,7 KiB por arquivo em média. O tamanho em escala é medido
+    no B13 e entra na comparação do B12.
+  - `reviews` e `features` não têm consumidor na nuvem: tratar sem uso seria
+    custo sem decisão. Ficam no raw, de onde podem ser reprocessadas.
+- **Limitações e riscos:** a quarentena guarda o texto original, que pode ter
+  dado pessoal (`user_id`): o acesso a ela deve ser tão restrito quanto o do
+  raw. Arquivos de ~0,6 MiB por partição são pequenos para o Athena.
+- **O que mudaria:** com carga diária, a partição seria pela data de chegada,
+  e a escrita passaria a sobrescrever só as partições recebidas
+  (`partitionOverwriteMode=dynamic`).
+
+### Regras de validação da silver e tratamento dos rejeitados
+- **Problema:** o contrato pede tipos, nulos, duplicata por `event_id`,
+  `event_type` fora do domínio e preço inválido, com quarentena e motivo; e o
+  gerador produz dados limpos por construção (ids únicos, `event_type` do
+  domínio, preço positivo com 2 casas), então nada provaria as regras.
+- **Escolha:**
+  - **Leitura:** texto + `json.loads` do Python numa UDF, com os números
+    guardados como texto exato. Medido nas duas versões: o `from_json` com
+    esquema `STRING` devolve `12.50` como `12.5`, `1e2` como `100.0` e
+    `1704067200.0` como `1.7040672E9`, o que quebraria as regras de casas e de
+    inteiro. Custo medido em 5 M de linhas no container (12 núcleos): UDF
+    11,1 s × `from_json` 10,5 s.
+  - **Regras:** 17 códigos para `events` e 7 para `products`, com prioridade
+    fixa (`REGRAS_SILVER.md`). Preço ≥ 0 (o 0 é válido) e no máximo 2 casas no
+    valor; `ts` entre 0 e o fim do ano 9999 (um `ts` gigante derrubaria a
+    conversão para `ano_mes` dentro da UDF); `event_type` sem padronizar caixa.
+  - **Duplicatas de eventos:** depois da validação. Mesmo conteúdo normalizado
+    (retransmissão): fica uma, as outras com `EVENT_ID_DUPLICADO`. Conteúdo
+    diferente (conflito): **todas** com `EVENT_ID_CONFLITANTE`.
+  - **Duplicatas de produtos:** fica a primeira do arquivo, a regra e o
+    mecanismo do `sql` (`ROW_NUMBER` sobre a posição), antes da validação.
+  - **Esquema de produtos errado** (ex.: `product_id` em texto): o job falha
+    antes de gravar; é mudança de esquema, não linha suja.
+  - **Invariante** `registros no raw = silver + quarentena`, conferido antes de
+    gravar (raw contado da fonte) e depois (silver e quarentena relidas); o job
+    falha se não fechar. Contagens em `_metricas`.
+  - **Base suja:** `tests/dados/etl_sujo/events.jsonl` (versionada, escrita à
+    mão, cada motivo ao menos uma vez) e `aws-lab/scripts/sujar_dados.py`
+    (seed, ~1% das linhas, com manifesto da quarentena esperada).
+- **Alternativas consideradas:** `from_json`/`PERMISSIVE` (perde a diferença
+  entre nulo e inválido e normaliza números); preço inválido virando nulo,
+  como no `sql`; no conflito, ficar com a menor `ts`; validar a invariante só
+  no teste.
+- **Por que a escolha:**
+  - O contrato lista "preços inválidos" entre as validações da silver, com
+    quarentena; "mesma regra do `sql`" vale para o **cálculo** da gold. Com
+    entrada limpa, gold e `sql` são iguais (testado, inclusive com produto
+    repetido de outra categoria no início do arquivo); com entrada suja, a
+    diferença são exatamente as compras na quarentena, com motivo.
+  - No conflito, escolher um preço seria uma decisão de negócio sem base.
+  - Um job com status `SUCCEEDED` e contagem errada é pior que um job que
+    falha. Medido: removendo a quarentena dos inválidos do `union`
+    (mutação), o job termina com `invariante violado em events (antes de
+    gravar): 30 registros no raw ≠ 7 silver + 4 quarentena`.
+  - Mutações: 7 erros plantados no job (invariante, conflito como duplicata,
+    produto que fica é o último, preço negativo aceito, `event_type`
+    padronizado, `append` no lugar de `overwrite`, gold sem filtro de compra);
+    os 7 são detectados pelos testes.
+  - Execução local (100.000 eventos, 1% de sujeira): a quarentena por motivo é
+    igual à sujeira injetada nos 14 tipos, e o invariante fecha sobre os
+    arquivos gravados (`REGRAS_SILVER.md`, "Execução local").
+- **Limitações e riscos:** a UDF Python tira as linhas da JVM (no Glue, com
+  menos núcleos por worker, o custo é medido no B13). "Primeira linha do
+  arquivo" para produtos só vale com um arquivo. Um produto em quarentena tira
+  as compras dele da gold (17 na execução local), mesmo quando o problema é só
+  no preço de catálogo, que a receita não usa.
+- **O que mudaria:** com volume muito maior, um parser na JVM que preserve o
+  texto (ex.: `get_json_object`, a medir) no lugar da UDF; com um dono do dado
+  para decidir conflitos, a regra de desempate (ex.: o mais recente por data
+  de chegada).
+
+### Tabelas gold
+- **Problema:** ao menos duas tabelas de negócio, uma delas a receita por
+  categoria com a regra do `sql`.
+- **Escolha:** `receita_por_categoria` (`category`, `revenue` decimal(18, 2),
+  `compras`) e `receita_mensal_por_categoria` (`ano_mes`, `category`,
+  `revenue`, `compras`, `ticket_medio`). Soma em decimal, exata.
+- **Alternativas consideradas:** funil por categoria (`purchase / view`).
+- **Por que a escolha:** o gerador sorteia o `event_type` de forma
+  independente em cada evento, com pesos fixos (`docs/analise.md` §2.4): não
+  há jornada view → carrinho → compra, e uma taxa de conversão por categoria
+  mediria os pesos do gerador mais o acaso. A receita mensal é descritiva e
+  não supõe uma jornada. A série sai praticamente plana por construção (1
+  evento por minuto, categoria uniforme); a tabela existe pela estrutura
+  (painel, consultas por mês no Athena, comparação de partição do B12).
+- **Limitações e riscos:** `ticket_medio` é arredondado (`ROUND`, meia para
+  cima) e não soma de volta à receita.
+- **O que mudaria:** com dados reais de sessão (um `session_id`), o funil
+  passaria a ter leitura e seria a segunda tabela.
