@@ -5,8 +5,8 @@ na amostra e em escala, a avaliação crítica do modelo contra uma linha de
 base, o vazamento de `event_type_idx`, a relação entre o sentimento
 calculado e o `rating`, as limitações da abordagem de sentimento e o que eu
 melhoraria. As decisões de implementação estão em `docs/DECISOES.md`
-(seções ML e NLP). O comando de cada número está na seção
-"Como reproduzir".
+(seções ML e NLP). A seção 7, "Como reproduzir", traz os comandos que
+geram cada número; os tempos e a memória dependem da máquina.
 
 ## 1. Resultados
 
@@ -16,13 +16,16 @@ melhoraria. As decisões de implementação estão em `docs/DECISOES.md`
 | `ml` | treino / teste | 42 / 18 (2 positivos no teste) | 3.500.000 / 1.500.000 (149.927 positivos no teste) |
 | `ml` | `accuracy` (saída do estágio) | **0.9444** | **0.8112** |
 | `ml` | linha de base "sempre 0" no mesmo teste | 0.8889 | 0.9000 (1.350.073 / 1.500.000) |
-| `ml` | tempo no container | ~1,1 s | ~40 s, pico de 2,4 GiB de memória |
+| `ml` | tempo do estágio e pico de memória (seção 7, passo 4) | ~0,9 s, 175 MiB | ~40 s, 2,4 GiB |
 | `nlp` | reviews | 15 | 1.250.000 |
 | `nlp` | `sentiment_counts` | `neg` 10, `neu` 3, `pos` 2 | `neg` 416.584, `neu` 416.760, `pos` 416.656 |
-| `nlp` | tempo no container | ~0,2 s | ~12 s, pico de 354 MiB de memória |
+| `nlp` | tempo do estágio e pico de memória (seção 7, passo 4) | ~0,1 s, 19 MiB | ~12 s, 354 MiB |
 
+Os tempos contam só a execução do estágio, sem a partida do Python e da
+imagem. Com o `./run.sh` inteiro, medido com `time`, o `ml` leva ~1,1 s e
+o `nlp` ~0,2 s na amostra (`docs/DECISOES.md`).
 Os arquivos em escala foram gerados com o mesmo gerador e a mesma semente
-da amostra, em 41,6 s no container. Os arquivos não são versionados: o
+da amostra, em ~42 s no container (41,6 s e 42,2 s em duas gerações). Os arquivos não são versionados: o
 comando e os sha256 completos estão na seção 7.
 
 ## 2. Avaliação crítica do modelo
@@ -74,8 +77,9 @@ Inverter a ordem das linhas do arquivo leva a acurácia de 0.9444 a 0.8333
 **Conclusão na amostra:** a acurácia de 0.9444 **não** mostra que o modelo
 aprendeu a prever conversão. Ela está dentro da variação da divisão e não
 supera de forma consistente a regra "ninguém converte". Com 60 linhas e 6
-positivos, a amostra não basta para separar sinal de acaso. Em escala
-(seção 2.3), o sobreajuste aparece medido.
+positivos, a amostra não basta para separar sinal de acaso. A árvore
+acerta 100% do **treino** (profundidade 4, 7 folhas) e 94% do teste: o
+sobreajuste já aparece aqui, e em escala (seção 2.3) fica evidente.
 
 ### 2.3 Em escala
 
@@ -222,57 +226,113 @@ dois lados vêm da mesma regra.
 
 ## 7. Como reproduzir
 
-Tudo roda no container, sem rede:
+Tudo roda no container, sem rede. Os números das seções 1 a 4 saem dos
+comandos abaixo. Os tempos e a memória (seção 1) dependem da máquina e
+foram medidos com o último comando desta seção. A contagem do léxico (14
+positivos e 9 negativos, seção 5) é a lista do README.
+
+**1. Imagem e saídas dos estágios na amostra** (o log traz treino, teste e a
+linha de base):
 
 ```bash
 docker build -t mercadofacil .
-
-# Amostra: saídas dos estágios e números do log (linha de base, treino/teste)
 docker run --rm --network none mercadofacil bash -c '
   ./run.sh ml  --input data/amostra --output /tmp/ml_metrics.json && cat /tmp/ml_metrics.json
   ./run.sh nlp --input data/amostra --output /tmp/sentiment.csv  && cat /tmp/sentiment.csv'
-
-# Vazamento (seção 3): teste automatizado
 docker run --rm --network none mercadofacil python -m pytest -q tests/test_ml.py -k vaza
-
-# Sementes da divisão (seção 2.2) e sentimento × rating (seção 4)
-docker run --rm -i --network none -e PYTHONPATH=src mercadofacil python - <<'EOF'
-import pandas as pd
-from sklearn.model_selection import train_test_split
-from sklearn.tree import DecisionTreeClassifier
-from mercadofacil.estagios import nlp
-
-df = pd.read_parquet("data/amostra/features.parquet")
-X, y = df[["price", "price_ratio", "user_bucket"]], df["converteu"]
-for semente in range(10):
-    xtr, xte, ytr, yte = train_test_split(X, y, test_size=0.3, random_state=semente, shuffle=True)
-    previsto = DecisionTreeClassifier(random_state=42).fit(xtr, ytr).predict(xte)
-    print(semente, round((previsto == yte).mean(), 4), round((yte == 0).mean(), 4), int(yte.sum()))
-
-with open("data/amostra/reviews.jsonl", encoding="utf-8") as linhas:
-    saida = pd.DataFrame(nlp.analisar(linhas))
-reviews = pd.read_json("data/amostra/reviews.jsonl", lines=True, dtype={"review_id": str})
-print(pd.crosstab(reviews.merge(saida, on="review_id")["sentiment"], reviews["rating"]))
-EOF
 ```
 
-Escala. Os arquivos não são versionados (`aws-lab/data/` está no
-`.gitignore`). O `events.jsonl` já tinha sido gerado no B3:
+**2. Dados em escala** (não versionados: `aws-lab/data/` está no
+`.gitignore`; o `events.jsonl` foi gerado no B3). Este comando gera os
+arquivos e mede o tempo da geração:
 
 ```bash
-# Gera features.parquet e reviews.jsonl em escala (5 M eventos, seed 42; ~42 s)
 docker run --rm --network none --user "$(id -u):$(id -g)" \
-  -v "$PWD/aws-lab/data/escala:/saida" mercadofacil \
-  python gerar_dados.py --modo escala --seed 42 --saida /saida \
-  --formatos features.parquet reviews.jsonl
+  -v "$PWD/aws-lab/data/escala:/saida" mercadofacil bash -c 'TIMEFORMAT="geração: %R s"; time \
+  python gerar_dados.py --modo escala --seed 42 --saida /saida --formatos features.parquet reviews.jsonl'
 
-# Confere que os arquivos são os mesmos desta análise
 sha256sum aws-lab/data/escala/features.parquet aws-lab/data/escala/reviews.jsonl
 # e9dcde60d458070127cf0b6a8abbc8f7cd07b35bbda4812f52e923a311d63824  features.parquet
 # 3d462788ea1daef735ddc0127cd9a7a03187c179efa92725dfe285d6f1aca884  reviews.jsonl
+```
 
-# Roda os estágios sobre a escala (o log traz treino/teste e a linha de base)
-docker run --rm --network none -v "$PWD/aws-lab/data/escala:/escala:ro" mercadofacil bash -c '
-  ./run.sh ml  --input /escala --output /tmp/ml_metrics.json && cat /tmp/ml_metrics.json
-  ./run.sh nlp --input /escala --output /tmp/sentiment.csv  && tail -n +2 /tmp/sentiment.csv | cut -d, -f3 | sort | uniq -c'
+**3. Script de análise** (seções 1 a 4). Grave o script e rode-o sobre a
+amostra e sobre a escala. As sementes da divisão (seção 2.2) só rodam na
+amostra:
+
+```bash
+cat > /tmp/analise_b7.py <<'EOF'
+"""Números do docs/analise.md para um diretório com features.parquet e reviews.jsonl."""
+import sys
+from pathlib import Path
+
+import pandas as pd
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_score, recall_score
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeClassifier
+
+from mercadofacil.estagios import nlp
+
+base = Path(sys.argv[1])
+df = pd.read_parquet(base / "features.parquet")
+X, y = df[["price", "price_ratio", "user_bucket"]], df["converteu"]
+print("linhas", len(df), "| converteu=1:", int(y.sum()), f"({y.mean():.1%})")
+print(pd.crosstab(df["event_type_idx"], y))                                   # seção 3
+
+def dividir(colunas, semente=42):
+    return train_test_split(df[colunas], y, test_size=0.3, random_state=semente, shuffle=True)
+
+xtr, xte, ytr, yte = dividir(list(X.columns))
+arvore = DecisionTreeClassifier(random_state=42).fit(xtr, ytr)
+previsto = arvore.predict(xte)
+maioria = int(ytr.mode().min())
+print("treino", len(ytr), "| teste", len(yte), "| positivos no teste", int(yte.sum()))
+print("acurácia", round(accuracy_score(yte, previsto), 4),
+      "| sempre", maioria, round(accuracy_score(yte, [maioria] * len(yte)), 4))
+print("matriz [[VN, FP], [FN, VP]]", confusion_matrix(yte, previsto).tolist())  # 2.2 e 2.3
+print("classe 1: precisão %.3f, recall %.3f, F1 %.3f" % (
+    precision_score(yte, previsto), recall_score(yte, previsto), f1_score(yte, previsto)))
+print("acurácia no treino", round(accuracy_score(ytr, arvore.predict(xtr)), 4),
+      "| profundidade", arvore.get_depth(), "| folhas", arvore.get_n_leaves(),
+      "| price distintos", df["price"].nunique())                             # 2.3
+for colunas in (list(X.columns) + ["event_type_idx"], ["event_type_idx"]):      # seção 3
+    a, b, c, d = dividir(colunas)
+    print("com", colunas, round(accuracy_score(d, DecisionTreeClassifier(random_state=42).fit(a, c).predict(b)), 4))
+if len(df) < 1000:                                                              # 2.2
+    for semente in range(10):
+        a, b, c, d = dividir(list(X.columns), semente)
+        acc = accuracy_score(d, DecisionTreeClassifier(random_state=42).fit(a, c).predict(b))
+        print("semente", semente, round(acc, 4), "| sempre 0", round(accuracy_score(d, [0] * len(d)), 4),
+              "| positivos", int(d.sum()))
+
+with open(base / "reviews.jsonl", encoding="utf-8") as linhas:                 # seção 4
+    saida = pd.DataFrame(nlp.analisar(linhas))
+reviews = pd.read_json(base / "reviews.jsonl", lines=True, dtype={"review_id": str})
+juntos = reviews.merge(saida, on="review_id", validate="one_to_one")
+assert len(juntos) == len(reviews) == len(saida)
+print(pd.crosstab(juntos["sentiment"], juntos["rating"], margins=True))
+print("rating médio", juntos.groupby("sentiment")["rating"].mean().round(2).to_dict())
+escala = juntos["sentiment"].map({"neg": -1, "neu": 0, "pos": 1})
+print("Spearman", round(juntos["rating"].corr(escala, method="spearman"), 2),
+      "| textos distintos", reviews["text"].nunique(),
+      "| contagem", saida["sentiment"].value_counts().sort_index().to_dict())
+EOF
+
+docker run --rm --network none -e PYTHONPATH=src -v /tmp/analise_b7.py:/tmp/analise_b7.py:ro \
+  mercadofacil python /tmp/analise_b7.py data/amostra
+docker run --rm --network none -e PYTHONPATH=src -v /tmp/analise_b7.py:/tmp/analise_b7.py:ro \
+  -v "$PWD/aws-lab/data/escala:/escala:ro" mercadofacil python /tmp/analise_b7.py /escala
+```
+
+**4. Tempo e pico de memória de cada estágio** (seção 1). Troque `ml` por
+`nlp` e `data/amostra` por `/escala`, com o volume do passo 3:
+
+```bash
+docker run --rm --network none -e PYTHONPATH=src mercadofacil python -c '
+import resource, sys, time
+from mercadofacil import cli
+inicio = time.perf_counter()
+codigo = cli.main(["ml", "--input", "data/amostra", "--output", "/tmp/saida"])
+print(f"código {codigo}; {time.perf_counter() - inicio:.1f} s; "
+      f"pico {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f} MiB")'
 ```
