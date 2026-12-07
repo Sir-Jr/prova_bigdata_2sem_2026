@@ -39,8 +39,8 @@ digraph arquitetura {
         reduzido [label="aws-lab/data/reduzido/\n--volume 100000 + sujar_dados.py\n(não versionado)", shape=folder, fillcolor="#fff8dc"];
         escala   [label="aws-lab/data/escala/ (não versionado)\n5 M eventos · 250 mil produtos\n1,25 M reviews", shape=folder, fillcolor="#fff8dc"];
         script   [label="aws-lab/job/etl_mercadofacil.py\nscript PySpark único do ETL\n(mesmo código nas duas trilhas;\ntestado no Spark 3.5.1 e no 3.3)", shape=note, fillcolor="#ece3f7", color="#000000", penwidth=2.2];  // implementado no B11
-        terraform [label="Terraform (provider aws 5.31.0)\ncria e destrói: bucket, banco do catálogo,\nGlue Job, crawler e upload do script", shape=component, fillcolor="#fbe0c3"];
-        awscli    [label="AWS CLI\n• aws s3 cp (dados, sem alteração)\n• glue start-job-run", shape=component, fillcolor="#ece3f7"];
+        terraform [label="Terraform (provider aws 5.31.0) — aws-lab/infra\ncria e destrói: bucket (stack CloudFormation\n+ esvaziador), banco do catálogo, Glue Job,\n2 crawlers, workgroup do Athena e upload do script", shape=component, fillcolor="#fbe0c3", color="#000000", penwidth=2.2];  // implementado no B12
+        awscli    [label="AWS CLI — aws-lab/scripts\n• enviar_raw.sh (s3 sync, sem alteração)\n• executar_glue.sh · executar_crawlers.sh\n• athena.py · encerrar_sessao.sh", shape=component, fillcolor="#ece3f7", color="#000000", penwidth=2.2];  // implementado no B12
 
         { rank=same; gerador; amostra; }
         gerador -> reduzido [label="--volume\n100000"];
@@ -114,6 +114,7 @@ digraph arquitetura {
             quar     [label="quarentena/\n+ motivo", shape=cylinder, fillcolor="#f8d0d0"];
             gold     [label="gold/\nreceita por categoria\n+ receita mensal por categoria", shape=cylinder, fillcolor="#f6e27a"];
             athres   [label="athena-results/", shape=cylinder, fillcolor="#e6e6e6"];
+            analise  [label="analise/events_sem_particao/\n(mesma silver, sem partição)", shape=cylinder, fillcolor="#e0e0e0"];
             { rank=same; s3script; raw; }
         }
 
@@ -124,7 +125,7 @@ digraph arquitetura {
             etapa2 [label="2) agregação\nsilver → gold"];
         }
 
-        crawler [label="Glue Crawler"];
+        crawler [label="Glue Crawlers\ngold · silver/analise"];
         catalog [label="Glue Data Catalog\n(metadados)", shape=note, fillcolor="#fbe0c3"];
         athena  [label="Athena\nSQL sobre o S3"];
 
@@ -132,6 +133,8 @@ digraph arquitetura {
         raw      -> etapa1;
         etapa1   -> silver;
         etapa1   -> quar;
+        silver   -> analise [style=dashed, label="--copia-sem-\nparticao"];
+        analise  -> crawler [style=dashed];
         silver   -> etapa2;
         etapa2   -> gold;
         gold     -> crawler [label="infere\nesquema"];

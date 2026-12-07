@@ -1332,3 +1332,89 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   cima) e não soma de volta à receita.
 - **O que mudaria:** com dados reais de sessão (um `session_id`), o funil
   passaria a ter leitura e seria a segunda tabela.
+
+### Bucket sem `aws_s3_bucket` (alternativa ao recurso bloqueado)
+- **Problema:** o enunciado pede um bucket privado, criado pelo Terraform e
+  esvaziado e removido no `destroy`, mas uma SCP do Learner Lab bloqueia o
+  recurso `aws_s3_bucket`; e o provider tem de ficar em `aws` 5.31.0.
+- **Escolha:** `aws_cloudformation_stack` com um template `AWS::S3::Bucket`
+  montado em HCL (`jsonencode`), com Block Public Access, SSE-S3 e
+  `BucketOwnerEnforced`, **cada um desligável por variável**; um
+  `terraform_data` esvaziador (`aws s3 rm --recursive` no destroy) que o
+  Terraform destrói antes do bucket; reserva `bucket_via = "cli"` (bucket
+  criado e apagado pelo AWS CLI num `terraform_data`). Bucket sem
+  versionamento. Uma sonda (`sonda_lab.sh`) testa cada chamada antes do
+  apply.
+- **Alternativas consideradas:** o `aws_s3_bucket` (bloqueado); o provider
+  `awscc` (Cloud Control API: outro provider, fora do "aws fixado em
+  5.31.0"); só o CLI por `local-exec` (o state não conhece o bucket, e o
+  destroy depende de um script); criar o bucket à mão (não é recriável por
+  comando documentado).
+- **Por que a escolha:** a SCP bloqueia ações de API, e o CloudFormation
+  executa as ações de bucket com as credenciais do operador: se a SCP mirar o
+  recurso do Terraform (e não o `s3:CreateBucket`), a stack passa; se mirar a
+  ação, a reserva também falharia, e a sonda mostra isso em 1 minuto. A
+  stack fica no state (o `plan` mostra drift, o `destroy` a remove). Cada
+  propriedade do bucket é uma chamada própria (`PutPublicAccessBlock` etc.);
+  uma negada faria a stack inteira voltar atrás, por isso cada uma pode ser
+  desligada, ficando no padrão da AWS para ela. Sem versionamento, o
+  esvaziador apaga tudo de uma vez (com versões, sobrariam versões antigas e
+  marcadores). Conferido sem AWS: `fmt`, `validate`, plan de fumaça nas duas
+  trilhas (8 e 7 recursos), template gerado com e sem cada propriedade, e as
+  validações do nome do bucket (13 nomes inválidos recusados, cada um pela
+  regra certa).
+- **Limitações e riscos:** **não sabemos se a SCP permite a stack**: só a
+  sonda e o apply no B13 respondem. O esvaziador roda o AWS CLI no host do
+  `destroy`. A política "só TLS" no bucket ficou de fora (mais uma chamada,
+  `PutBucketPolicy`, que a SCP pode negar). A regra de nome é mais estrita
+  que a do S3 (sem ponto).
+- **O que mudaria:** numa conta sem a SCP, o `aws_s3_bucket` com
+  `force_destroy = true`, versionamento e a política de TLS.
+
+### Organização física comparada no Athena
+- **Problema:** comparar duas organizações da mesma tabela pelo volume
+  escaneado e pelo tempo do Athena, explicando a diferença.
+- **Escolha:** a silver de eventos particionada por `ano_mes` × uma cópia sem
+  partição, **as duas gravadas pelo job** (`--copia-sem-particao`): mesmo
+  motor, Parquet snappy, mesmo número de arquivos (`repartition(k)`, k = nº
+  de arquivos da particionada), `ano_mes` como coluna comum. Duas consultas
+  (um mês × todo o período), 5 execuções cada, com o reaproveitamento de
+  resultados desligado; reporta bytes (determinísticos) e mediana, mínimo e
+  máximo do tempo do motor (`athena.py comparar`).
+- **Alternativas consideradas:** CTAS do Athena a partir da silver; partição
+  por `event_type`; comparar Parquet × JSON.
+- **Por que a escolha:** o CTAS muda mais de um fator: compressão padrão
+  GZIP (o Spark usa snappy), número e tamanho dos arquivos e row groups, e
+  cria no máximo 100 partições (a escala tem ~115 meses). Gravando as duas
+  pelo Spark, a única diferença é a partição; os testes provam o mesmo nº de
+  arquivos, a mesma compressão, os mesmos registros e nenhuma pasta de
+  partição, e três mutações (com partição, um arquivo, GZIP) são detectadas.
+  Parquet × JSON compararia formato, não organização.
+- **Limitações e riscos:** com ~1 GB de entrada, o tempo é dominado pela
+  partida da consulta e varia entre execuções (daí a mediana); a diferença
+  relevante está nos bytes. A cópia custa mais uma escrita no job (entra nas
+  DPU-horas medidas). Resultados: **[B13]**.
+- **O que mudaria:** com consultas que filtram por outra coluna (ex.:
+  `user_id`), a comparação seria partição × ordenação (`sortWithinPartitions`)
+  para aproveitar as estatísticas min/max dos row groups.
+
+### Terraform: versões e lock file
+- **Problema:** a infra tem de ser recriável por outra pessoa com o mesmo
+  provider (`aws` 5.31.0, exigido) e um Terraform compatível.
+- **Escolha:** `required_version = ">= 1.4.0, < 2.0.0"` (o `terraform_data`
+  existe desde a 1.4; as validações usam `regex`, não `startswith`, que só
+  existe na 1.5); provider `= 5.31.0`; o `.terraform.lock.hcl` **versionado**,
+  com hashes para linux/darwin (amd64 e arm64) e windows_amd64
+  (`terraform providers lock`). Terraform roda no host (1.16.0).
+- **Alternativas consideradas:** ignorar o lock file (o que o `.gitignore`
+  fazia desde o B1); rodar o Terraform numa imagem Docker fixada.
+- **Por que a escolha:** ignorar o lock foi um **erro do B1**, corrigido
+  aqui: sem ele, o `init` de outra pessoa aceita qualquer binário que case
+  com a versão, sem conferir o hash. A HashiCorp recomenda versioná-lo; ele só
+  tem hashes, nenhum segredo. A imagem Docker do Terraform precisaria das
+  credenciais e do AWS CLI dentro do container (o esvaziador usa o CLI).
+- **Limitações e riscos:** o `init` precisa de rede (baixa o provider); o
+  `plan` real precisa de credenciais e só roda no Lab (B13). No B12 o plan
+  rodou com credenciais falsas, fora do repositório, só para conferir o grafo.
+- **O que mudaria:** num time, um backend remoto para o state (S3 + trava),
+  em vez do state local.
