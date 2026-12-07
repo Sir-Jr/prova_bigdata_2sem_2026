@@ -62,8 +62,8 @@ digraph arquitetura {
                 label="Spark (local[*])";
                 style="rounded,filled"; fillcolor="#f7fbff"; color="#4a7ab8"; fontsize=10;
                 stream [label="stream · Structured Streaming\n← events.jsonl → event_counts.csv", color="#000000", penwidth=2.2];  // implementado no B4
-                rdd    [label="rdd · RDD\n← events.jsonl → revenue_by_user.csv"];
-                sql    [label="sql · Spark SQL\n← dir: events + products (.parquet)\n→ revenue_by_category.csv"];
+                rdd    [label="rdd · RDD\n← events.jsonl → revenue_by_user.csv", color="#000000", penwidth=2.2];  // implementado no B6
+                sql    [label="sql · Spark SQL\n← dir: events + products (.parquet)\n→ revenue_by_category.csv", color="#000000", penwidth=2.2];  // implementado no B6
             }
             subgraph cluster_py {
                 label="Python, sem Spark";
