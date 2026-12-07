@@ -141,7 +141,11 @@ def consumir_fluxo(spark: "SparkSession", pasta: Path, checkpoint: Path) -> Resu
         .option("maxFilesPerTrigger", 1)  # uma parte por micro-batch
         .json(str(pasta))                 # modo PERMISSIVE: linha inválida vira nulos
     )
-    contagem = eventos.groupBy("event_type").count()
+    # event_type vazio é "sem tipo", como o nulo (regra comum do projeto):
+    # NULLIF o manda para o grupo nulo, que sai do CSV com aviso.
+    contagem = eventos.selectExpr("NULLIF(event_type, '') AS event_type").groupBy(
+        "event_type"
+    ).count()
 
     acumulados: list[tuple[int, dict[str | None, int]]] = []
 
@@ -210,8 +214,8 @@ def executar(entrada: Path, saida: Path) -> None:
         )
     if resultado.descartadas:
         log.warning(
-            "%d linhas descartadas (JSON inválido ou sem event_type); "
-            "ficam fora da contagem", resultado.descartadas,
+            "%d linhas descartadas (JSON inválido ou event_type nulo, ausente ou "
+            "vazio); ficam fora da contagem", resultado.descartadas,
         )
 
     # Ordenação depois da query: não é estado do fluxo, só formato de saída.

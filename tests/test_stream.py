@@ -140,13 +140,14 @@ def test_estagio_linhas_invalidas_ficam_fora_e_vao_para_o_log(
         "isto não é json\n"              # inválida
         "\n"                             # linha vazia: ignorada pelo leitor
         '{"event_type": null}\n'         # sem tipo
+        '{"event_type": ""}\n'           # tipo vazio = sem tipo
         '{"user_id": 1}\n',              # sem o campo
         encoding="utf-8",
     )
     with caplog.at_level(logging.WARNING, logger="mercadofacil.stream"):
         linhas = _rodar(origem, tmp_path)
     assert linhas == [["event_type", "count"], ["click", "1"], ["view", "3"]]
-    assert "3 linhas descartadas" in caplog.text
+    assert "4 linhas descartadas" in caplog.text
 
 
 def test_falha_dentro_do_fluxo_vira_codigo_1_sem_saida(
