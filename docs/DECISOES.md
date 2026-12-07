@@ -39,14 +39,15 @@ mesmas em todos os estágios, e as de normalização ficam num lugar só
 
 | Situação | Regra | Onde vale |
 |---|---|---|
-| Registro sem chave válida (JSON quebrado, sem `product_id` / `user_id` válido) | Descartado, com contagem no log: sem chave, não há a quem atribuí-lo | `nosql`, `rdd` |
-| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra) | `stream`, `nosql`, `rdd`, `sql` |
-| Preço nulo numa soma | Não soma (semântica do `SUM` do SQL); se todos forem nulos, a soma é `NULL` e a linha sai da saída, com aviso | `rdd`, `sql` |
-| Campo de agrupamento nulo ou vazio (`event_type`, `category`) | Fica fora da saída, com aviso | `nosql`, `sql`; no `stream`, só o nulo (**pendência**: hoje o `event_type` vazio é contado como a categoria `""`) |
+| Registro sem chave válida (JSON quebrado, sem `product_id` / `user_id` válido) | Descartado, com contagem no log: sem chave, não há a quem atribuí-lo | `nosql`, `rdd`; no `sql`, produto sem `product_id` não casa com nenhuma compra (aviso no log) |
+| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST` | `stream`, `nosql`, `rdd`, `sql` |
+| Preço nulo numa soma | Não soma (semântica do `SUM` do SQL). Se todas as compras de um usuário ou de uma categoria estiverem sem preço, a linha **continua** na saída com a receita **conhecida**, `0.00`, e o log avisa: o contrato define quem entra ("ao menos uma compra") | `rdd`, `sql` |
+| Campo de agrupamento nulo ou vazio (`event_type`, `category`) | Fica fora da saída, com aviso | `stream` (`NULLIF(event_type, '')`), `nosql`, `sql` |
 | Chave duplicada (`product_id` no catálogo) | Fica o primeiro registro, com aviso | `nosql`, `sql` |
 | Identificador em texto (`"2000"`) | Normalizado para inteiro; `"2000.5"`, `"2000.0"` e `true` são inválidos | `nosql`, `rdd` |
 | Preço em texto (`"99.90"`) | Normalizado para float se for literal decimal; `"1_000"`, `"nan"` e `"inf"` são inválidos | `nosql`, `rdd` |
 | Linha vazia no JSONL | Ignorada: não é um registro | `stream`, `rdd` |
+| Domínio do preço (negativo, mais de 2 casas) | **Não validado nos estágios**: a normalização só converte o tipo. A regra de domínio (preço ≥ 0, no máximo 2 casas) é qualidade de dado e vai para a silver (B11), com quarentena e motivo | — (B11) |
 
 A padronização de texto (caixa, espaços, acentos) e a quarentena com motivo
 por linha ficam para a camada silver (B11).
@@ -250,7 +251,9 @@ por linha ficam para a camada silver (B11).
     fechar janelas e limpar estado, e o `ts` não é usado.
   - **Dados sujos:** a amostra não tem linhas inválidas. No modo
     PERMISSIVE, uma linha com JSON inválido, `event_type` nulo ou sem o
-    campo vira o grupo nulo. Ele sai do CSV ("contagem de eventos" = eventos
+    campo vira o grupo nulo; um `event_type` vazio (`""`) também, por
+    `NULLIF(event_type, '')`, com a mesma regra do `nosql` e do `sql`
+    (corrigido no B6; antes, `""` era contado como um tipo). Ele sai do CSV ("contagem de eventos" = eventos
     com tipo) e aparece no log como aviso, com a quantidade. O FAILFAST
     perderia a contagem inteira por uma linha. Já uma linha com `event_type`
     válido e outro campo de tipo errado (ex.: `"price": "abc"`) **é
@@ -429,6 +432,14 @@ por linha ficam para a camada silver (B11).
     uma etapa que o Spark faz.
   - `Decimal` na soma: exato, mas sem ganho aqui (ver "Por que").
   - DataFrame ou `spark.read.json`: proibidos pelo contrato.
+  - **Usuário só com compras sem preço: excluir × `0.00`.** O `SUM` do SQL
+    devolve `NULL` nesse caso, e o `groupby().sum()` do pandas devolve
+    `0.0`: duas ferramentas "com a mesma regra" discordam. Excluir o
+    usuário seria uma regra minha, fora do contrato, que define quem entra
+    ("somente usuários com ao menos uma compra"), e esconderia uma compra
+    que existiu. Com `0.00`, a saída diz "receita **conhecida**", coerente
+    com "preço nulo não soma", e o log avisa quantos usuários estão nessa
+    situação e quais. Escolhi `0.00`; a mesma regra vale no `sql`.
 - **Por que a escolha:**
   - `reduceByKey` soma dentro de cada partição **antes** do shuffle: é o
     combiner do `wordcount` (B3), e vale pelo mesmo motivo (a soma é
@@ -441,19 +452,30 @@ por linha ficam para a camada silver (B11).
     amostra, 50 em escala).
   - O `user_id` é inteiro na chave, então o `sortByKey` ordena
     numericamente (999 antes de 1000; em texto seria o contrário).
-  - Preços têm 2 casas (o gerador faz `round(..., 2)`), então o erro da soma
-    em float (~1e-10) não chega a 0,005 e não muda o valor com 2 casas.
-    Teste: `0.1 + 0.2` sai `0.30`.
+  - **Premissa:** preços com no máximo 2 casas (o gerador faz
+    `round(..., 2)`). Valendo a premissa, a soma exata em decimal também
+    tem 2 casas, nunca cai num empate `.xx5`, e o erro da soma em float
+    (~1e-10) não chega a 0,005: o valor com 2 casas não muda. Teste:
+    `0.1 + 0.2` sai `0.30`. **Se a premissa cair** (preço com 3 casas), uma
+    soma pode cair exatamente num `.xx5`, e aí a ordem das parcelas
+    decidiria o arredondamento. Por isso a regra de domínio do preço vai
+    para a silver (B11); hoje ela não é validada.
+  - **Particionamento:** um teste soma 3.000 compras com 1 partição e
+    redistribuídas em 7. As somas brutas diferem nos 5 usuários (ex.:
+    `142742.4900000001` × `142742.49`), e as formatadas são iguais.
   - Dados sujos: as regras da seção "Regras de dados sujos". Compra sem
     `user_id` válido é descartada; compra com preço nulo ou inválido
     continua compra, mas não soma (`somar_ignorando_nulos` tem a semântica
-    do `SUM`); usuário só com compras sem preço sai da saída, com aviso.
+    do `SUM`); usuário só com compras sem preço aparece com `0.00`, com
+    aviso.
     `"Purchase"` (outra caixa) não é compra.
   - Tempo medido no container: ~5 s na amostra (quase tudo é a subida da
     JVM) e **11 s** em escala (5 M eventos, 20 partições).
-  - Testes: 21, incluindo a comparação com um oráculo em pandas, o teste
-    de lazy evaluation, a leitura do código-fonte (nenhuma API de
-    DataFrame ou SQL) e duas execuções com saída idêntica byte a byte.
+  - Testes: 21, incluindo a comparação com um oráculo em pandas (com o
+    formato de 2 casas lido da saída do estágio), o teste de lazy
+    evaluation, a leitura do código-fonte (nenhuma API de DataFrame ou
+    SQL), o de particionamento acima e o de execuções repetidas, que
+    gravam o mesmo arquivo byte a byte.
 - **Limitações e riscos:**
   - Os acumuladores podem contar em dobro se uma tarefa for reexecutada
     (falha de executor); em modo local, sem falhas, a contagem é exata.
@@ -479,7 +501,7 @@ por linha ficam para a camada silver (B11).
   `spark.sql`, guardada como constante no topo do módulo
   (`CONSULTA_RECEITA_POR_CATEGORIA`):
   `JOIN` por `product_id`, `WHERE event_type = 'purchase'`, `GROUP BY
-  category`, `SUM(price)`, `HAVING SUM(price) IS NOT NULL` e
+  category`, `COALESCE(SUM(TRY_CAST(price AS DOUBLE)), 0)` e
   `ORDER BY category`. A API de DataFrame aparece só na leitura.
 - **Alternativas consideradas:**
   - `groupBy().agg()` na API de DataFrame: o contrato pede SQL. Um teste lê
@@ -495,6 +517,16 @@ por linha ficam para a camada silver (B11).
     `formatar_2casas`.
   - Ignorar duplicatas no catálogo: um `product_id` repetido duplicaria a
     receita no join, sem nenhum aviso.
+  - `SUM(price)` direto, sem `TRY_CAST`: com um `price` em texto no
+    parquet, o resultado dependeria do cast implícito. Medido no container:
+    no PySpark 3.5.1 o `spark.sql.ansi.enabled` vem `false`, e o `SUM` sobre
+    texto converte `"10.5"` e transforma `"abc"` em `null`; com o ANSI
+    ligado (o padrão do Spark 4), a mesma consulta **dá erro**. O
+    `TRY_CAST` dá o mesmo resultado nos dois modos, e há um teste para
+    cada modo.
+  - `HAVING SUM(price) IS NOT NULL` (excluir a categoria só com compras
+    sem preço): descartado pelo mesmo motivo do usuário no `rdd`; a
+    categoria aparece com `0.00` (`COALESCE`).
 - **Por que a escolha:**
   - **Duplicata no catálogo:** uma CTE (`produtos_unicos`) mantém a
     primeira linha do arquivo com `ROW_NUMBER() OVER (PARTITION BY
@@ -509,15 +541,20 @@ por linha ficam para a camada silver (B11).
     ordem de code point do `sorted()` do Python (`Zeta` < `moda` <
     `ágape`). Há teste com essas três categorias.
   - **Dados sujos:** as regras da seção "Regras de dados sujos": categoria
-    nula ou vazia fica fora; preço nulo não soma; categoria só com
-    compras sem preço sai pelo `HAVING`; tudo com aviso no log.
+    nula ou vazia fica fora; preço nulo ou inválido não soma; categoria
+    só com compras sem preço aparece com `0.00`; tudo com aviso no log. O
+    diagnóstico conta as duplicatas com `COUNT(product_id) -
+    COUNT(DISTINCT product_id)`: o `COUNT(DISTINCT)` ignora `NULL`, e a
+    forma com `COUNT(*)` contaria cada produto sem `product_id` como
+    duplicata. Os produtos sem `product_id` têm um aviso próprio.
   - **Consistência entre estágios:** na amostra, todo produto comprado está
     no catálogo, então a receita total do `sql` (1.816,26) é igual à do
     `rdd`. Há teste para isso.
   - Tempo medido no container: ~8 s na amostra (subida da JVM, leitura dos
     parquet e três consultas: `EXPLAIN`, receita e diagnóstico).
-  - Testes: 8, incluindo o oráculo em pandas e um catálogo sujo com
-    duplicata, órfão, categoria nula e vazia e preços nulos.
+  - Testes: 10, incluindo o oráculo em pandas, um catálogo sujo com
+    duplicata, produtos sem `product_id`, órfão, categoria nula e vazia e
+    preços nulos, e o `price` em texto com o ANSI ligado e desligado.
 - **Limitações e riscos:**
   - A consulta de diagnóstico relê os dados: em escala, é uma segunda
     passada só para o log.
