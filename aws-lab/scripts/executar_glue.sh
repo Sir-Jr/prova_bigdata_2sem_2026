@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 # Dispara o Glue Job, acompanha até terminar e mostra o que entra no custo.
-# Os argumentos padrão (--raw, --saida, --copia-sem-particao) vêm do Terraform.
+# Os argumentos padrão (--raw, --saida) vêm do Terraform. Com --comparacao,
+# esta execução também grava a silver sem partição em analise/ (comparação
+# no Athena, aws-lab/nuvem.md §3); a escrita extra entra nas DPU-horas dela.
 #
-# Uso: aws-lab/scripts/executar_glue.sh
+# Uso: aws-lab/scripts/executar_glue.sh [--comparacao]
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/comum.sh"
 carregar_credenciais
 
 JOB="$(saida_tf glue_job_name)"
 BUCKET="$(saida_tf bucket_name)"
-RUN=$(aws glue start-job-run --job-name "$JOB" --query JobRunId --output text)
+EXTRA=()
+if [[ "${1:-}" == "--comparacao" ]]; then
+  EXTRA=(--arguments "{\"--copia-sem-particao\":\"s3://${BUCKET}/analise/events_sem_particao/\"}")
+elif [[ $# -gt 0 ]]; then
+  echo "uso: $0 [--comparacao]" >&2; exit 2
+fi
+RUN=$(aws glue start-job-run --job-name "$JOB" "${EXTRA[@]}" --query JobRunId --output text)
 echo "$(agora): ${JOB} iniciado (${RUN})"
 
 while true; do

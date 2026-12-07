@@ -66,15 +66,18 @@ resource "aws_cloudformation_stack" "bucket" {
   on_failure    = "DELETE" # criação que falha não deixa stack pela metade
 }
 
+# Reserva em DOIS recursos: só o nome recria o bucket; mudar uma garantia só
+# reaplica os comandos. (Num recurso único, desligar uma garantia negada no
+# meio da sessão substituiria o recurso e o rb --force apagaria o bucket.)
 resource "terraform_data" "bucket_cli" {
   count = var.bucket_via == "cli" ? 1 : 0
 
   input            = local.bucket
-  triggers_replace = [local.bucket, local.comandos_privado_cli]
+  triggers_replace = [local.bucket]
 
   provisioner "local-exec" {
     interpreter = ["bash", "-c"]
-    command     = "set -euo pipefail; aws s3api create-bucket --bucket ${local.bucket} --region ${var.region} >/dev/null${local.comandos_privado_cli == "" ? "" : " && ${local.comandos_privado_cli}"}"
+    command     = "aws s3api create-bucket --bucket ${local.bucket} --region ${var.region} >/dev/null"
   }
 
   # rb --force apaga os objetos e o bucket.
@@ -82,6 +85,21 @@ resource "terraform_data" "bucket_cli" {
     when        = destroy
     interpreter = ["bash", "-c"]
     command     = "if aws s3api head-bucket --bucket ${self.input} 2>/dev/null; then aws s3 rb s3://${self.input} --force --only-show-errors; fi"
+  }
+}
+
+# Garantias da reserva: idempotentes, reaplicadas quando a lista muda. Sem
+# provisioner de destroy: desligar uma garantia não desfaz a configuração já
+# aplicada no bucket (ela some com o bucket, no destroy).
+resource "terraform_data" "bucket_cli_privado" {
+  count = var.bucket_via == "cli" && local.comandos_privado_cli != "" ? 1 : 0
+
+  triggers_replace = [local.bucket, local.comandos_privado_cli]
+  depends_on       = [terraform_data.bucket_cli]
+
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    command     = "set -euo pipefail; ${local.comandos_privado_cli}"
   }
 }
 
@@ -94,7 +112,7 @@ resource "terraform_data" "esvaziador" {
   input            = local.bucket
   triggers_replace = [local.bucket]
 
-  depends_on = [aws_cloudformation_stack.bucket, terraform_data.bucket_cli]
+  depends_on = [aws_cloudformation_stack.bucket, terraform_data.bucket_cli, terraform_data.bucket_cli_privado]
 
   provisioner "local-exec" {
     when        = destroy
@@ -105,13 +123,36 @@ resource "terraform_data" "esvaziador" {
 
 # O script do job vai para scripts/, de onde o Glue o lê (script_location).
 # etag = MD5 do arquivo: um script alterado gera um novo upload no apply.
+# O aws_s3_object relê o objeto a cada refresh com HeadObject e
+# GetObjectTagging (provider 5.31.0, ObjectListTags em internal/service/s3/
+# tags.go). Se a SCP negar a leitura das tags, script_via = "cli" envia o
+# script pelo AWS CLI.
+locals {
+  script_local = "${path.module}/../job/etl_mercadofacil.py"
+  script_key   = "scripts/etl_mercadofacil.py"
+}
+
 resource "aws_s3_object" "script_etl" {
+  count = var.script_via == "terraform" ? 1 : 0
+
   bucket = local.bucket
-  key    = "scripts/etl_mercadofacil.py"
-  source = "${path.module}/../job/etl_mercadofacil.py"
-  etag   = filemd5("${path.module}/../job/etl_mercadofacil.py")
+  key    = local.script_key
+  source = local.script_local
+  etag   = filemd5(local.script_local)
 
   # Depende do esvaziador: no destroy, este objeto sai primeiro, e o
   # esvaziador limpa o resto do bucket depois.
   depends_on = [terraform_data.esvaziador]
+}
+
+resource "terraform_data" "script_cli" {
+  count = var.script_via == "cli" ? 1 : 0
+
+  triggers_replace = [local.bucket, filemd5(local.script_local)]
+  depends_on       = [terraform_data.esvaziador]
+
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    command     = "aws s3 cp ${local.script_local} s3://${local.bucket}/${local.script_key} --only-show-errors"
+  }
 }

@@ -32,7 +32,10 @@ testar "s3:GetEncryptionConfiguration" aws s3api get-bucket-encryption --bucket 
 testar "s3:GetBucketOwnershipControls" aws s3api get-bucket-ownership-controls --bucket "$B"
 testar "s3:GetBucketAccelerateConfiguration (lida pelo aws_s3_bucket)" \
   aws s3api get-bucket-accelerate-configuration --bucket "$B"
-testar "s3:PutObject + DeleteObject" bash -c "echo sonda | aws s3 cp - s3://$B/sonda.txt && aws s3 rm s3://$B/sonda.txt"
+testar "s3:PutObject" bash -c "echo sonda | aws s3 cp - s3://$B/sonda.txt"
+testar "s3:GetObject (HeadObject, lido pelo aws_s3_object)" aws s3api head-object --bucket "$B" --key sonda.txt
+testar "s3:GetObjectTagging (lido pelo aws_s3_object)" aws s3api get-object-tagging --bucket "$B" --key sonda.txt
+testar "s3:DeleteObject" aws s3 rm "s3://$B/sonda.txt"
 testar "s3:DeleteBucket" aws s3api delete-bucket --bucket "$B"
 testar "cloudformation:ValidateTemplate" aws cloudformation validate-template \
   --template-body '{"Resources":{"B":{"Type":"AWS::S3::Bucket"}}}'
@@ -41,4 +44,5 @@ testar "glue:GetDatabases" aws glue get-databases --max-results 1
 testar "glue:GetJobs" aws glue get-jobs --max-results 1
 testar "athena:ListWorkGroups" aws athena list-work-groups --max-results 1
 testar "logs:DescribeLogGroups (/aws-glue)" aws logs describe-log-groups --log-group-name-prefix /aws-glue
+echo "NEGADO em GetObjectTagging → script_via = \"cli\"; em CreateBucket via stack → bucket_via = \"cli\"."
 echo "Criação de stack, de workgroup e logs:DeleteLogGroup só se confirmam no apply e no encerramento."

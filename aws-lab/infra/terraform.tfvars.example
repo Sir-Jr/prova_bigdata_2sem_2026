@@ -10,6 +10,7 @@ bucket_name  = "mercadofacil-0000000-exemplo"
 # glue_workers         = 2
 # glue_timeout_minutos = 30
 # bucket_via           = "cloudformation"  # ou "cli", se a SCP negar o CloudFormation
+# script_via           = "terraform"       # ou "cli", se a SCP negar s3:GetObjectTagging
 # bucket_bloquear_publico = true           # desligue só a garantia que a SCP negar
 # bucket_criptografia     = true
 # bucket_ownership        = true

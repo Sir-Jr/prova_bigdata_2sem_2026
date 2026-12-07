@@ -61,6 +61,17 @@ variable "bucket_via" {
   }
 }
 
+variable "script_via" {
+  description = "Como enviar o script do job: terraform (aws_s3_object, padrão) ou cli (reserva, se a SCP negar s3:GetObjectTagging)."
+  type        = string
+  default     = "terraform"
+
+  validation {
+    condition     = contains(["terraform", "cli"], var.script_via)
+    error_message = "script_via deve ser terraform ou cli."
+  }
+}
+
 # Cada garantia de "privado" é uma chamada própria de API (e pode ser negada
 # pela SCP). Desligar uma delas deixa o bucket com o padrão da AWS para ela;
 # registrar em aws-lab/nuvem.md qual ficou desligada.

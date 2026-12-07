@@ -66,10 +66,34 @@ def test_argumentos_do_job_no_terraform_existem_no_script() -> None:
     do_glue = {"--TempDir", "--job-language", "--enable-continuous-cloudwatch-log",
                "--enable-metrics"}
     do_script = do_tf - do_glue
-    assert do_script == {"--raw", "--saida", "--copia-sem-particao"}
+    # A cópia sem partição não é padrão: só a execução da comparação a pede.
+    assert do_script == {"--raw", "--saida"}
     args = _job()._argumentos(  # type: ignore[attr-defined]
         [x for a in sorted(do_tf) for x in (a, "valor")])
-    assert (args.raw, args.saida, args.copia_sem_particao) == ("valor",) * 3
+    assert (args.raw, args.saida, args.copia_sem_particao) == ("valor", "valor", None)
+
+
+def test_copia_sem_particao_so_na_execucao_da_comparacao() -> None:
+    glue = (SCRIPTS / "executar_glue.sh").read_text(encoding="utf-8")
+    assert '--comparacao' in glue
+    assert '\\"--copia-sem-particao\\":\\"s3://${BUCKET}/analise/events_sem_particao/\\"' in glue
+    args = _job()._argumentos(  # type: ignore[attr-defined]
+        ["--raw", "r", "--saida", "s", "--copia-sem-particao", "c"])
+    assert args.copia_sem_particao == "c"
+
+
+def _bloco(nome: str) -> str:
+    tf = (INFRA / "s3.tf").read_text(encoding="utf-8")
+    return re.search(r'resource "terraform_data" "%s" \{(.*?)\n\}' % nome, tf,
+                     flags=re.DOTALL).group(1)
+
+
+def test_reserva_cli_so_recria_o_bucket_quando_o_nome_muda() -> None:
+    # Mudar uma garantia não pode substituir o recurso cujo destroy faz rb --force.
+    bucket = _bloco("bucket_cli")
+    assert "triggers_replace = [local.bucket]" in bucket and "rb s3://" in bucket
+    privado = _bloco("bucket_cli_privado")
+    assert "local.comandos_privado_cli" in privado and "when" not in privado
 
 
 def test_crawlers_apontam_para_o_que_o_job_grava() -> None:
@@ -81,7 +105,8 @@ def test_crawlers_apontam_para_o_que_o_job_grava() -> None:
     for alvo in alvos - {"analise/events_sem_particao"}:
         partes = alvo.split("/")
         assert f'_caminho(saida, "{partes[0]}", "{partes[1]}")' in job, alvo
-    assert '"--copia-sem-particao"               = "${local.s3}/analise/events_sem_particao/"' in tf
+    assert "analise/events_sem_particao/" in (SCRIPTS / "executar_glue.sh").read_text(
+        encoding="utf-8")
 
 
 def test_consultas_usam_as_tabelas_dos_crawlers() -> None:

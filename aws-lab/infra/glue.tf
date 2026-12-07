@@ -12,6 +12,8 @@ resource "aws_glue_catalog_database" "mercadofacil" {
 }
 
 resource "aws_glue_job" "etl" {
+  depends_on = [aws_s3_object.script_etl, terraform_data.script_cli]
+
   name        = "${var.nome_projeto}-etl"
   description = "raw -> silver + quarentena -> gold (aws-lab/job/etl_mercadofacil.py)"
   role_arn    = var.lab_role_arn
@@ -29,13 +31,15 @@ resource "aws_glue_job" "etl" {
   command {
     name            = "glueetl"
     python_version  = "3"
-    script_location = "${local.s3}/${aws_s3_object.script_etl.key}"
+    script_location = "${local.s3}/${local.script_key}"
   }
 
+  # --copia-sem-particao NÃO é padrão: a cópia (silver regravada sem partição)
+  # só serve à comparação no Athena e é passada só nessa execução
+  # (aws-lab/scripts/executar_glue.sh --comparacao).
   default_arguments = {
     "--raw"                              = "${local.s3}/raw/"
     "--saida"                            = local.s3
-    "--copia-sem-particao"               = "${local.s3}/analise/events_sem_particao/"
     "--TempDir"                          = "${local.s3}/glue-temp/" # senão o Glue cria um bucket próprio
     "--job-language"                     = "python"
     "--enable-continuous-cloudwatch-log" = "true"
