@@ -70,14 +70,14 @@ digraph arquitetura {
                 style="rounded,filled"; fillcolor="#f7fbff"; color="#4a7ab8"; fontsize=10;
                 wordcount [label="wordcount · MapReduce\n← titles.txt → wordcount.csv\n(avaliado isoladamente)", color="#000000", penwidth=2.2];  // implementado no B3
                 nosql     [label="nosql · documentos\n← products.json → catalog_query.json", color="#000000", penwidth=2.2];  // implementado no B5
-                nlp       [label="nlp · léxico\n← reviews.jsonl → sentiment.csv"];
+                nlp       [label="nlp · léxico (token cru)\n← reviews.jsonl → sentiment.csv", color="#000000", penwidth=2.2];  // implementado no B7
                 dw        [label="dw · Top-5\n→ top_categories.csv"];
                 viz       [label="viz · pct_share\n→ dashboard_dataset.csv"];
             }
             subgraph cluster_sk {
-                label="scikit-learn";
+                label="pandas + scikit-learn (1 processo)";
                 style="rounded,filled"; fillcolor="#f7fbff"; color="#4a7ab8"; fontsize=10;
-                ml [label="ml · DecisionTree\n← features.parquet → ml_metrics.json"];
+                ml [label="ml · DecisionTree\n← features.parquet → ml_metrics.json\n(sem event_type_idx: vazamento)", color="#000000", penwidth=2.2];  // implementado no B7
             }
             { rank=same; stream; rdd; sql; wordcount; nosql; nlp; ml; }
 
