@@ -40,15 +40,17 @@ mesmas em todos os estágios, e as de normalização ficam num lugar só
 | Situação | Regra | Onde vale |
 |---|---|---|
 | Registro sem chave válida (JSON quebrado, sem `product_id` / `user_id` / `review_id` válido) | Descartado, com contagem no log: sem chave, não há a quem atribuí-lo | `nosql`, `rdd`, `nlp`; no `sql`, produto sem `product_id` não casa com nenhuma compra (aviso no log). No `nlp`, o `review_id` é texto (`"rev-…"`): número, booleano, nulo e texto vazio ou só de espaços são chave inválida. O número **não** é convertido: `5` viraria `"5"`, ficaria antes de `"rev-…"` e colidiria com um `"5"` |
-| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST`. No `ml`, feature nula, infinita, booleana ou em texto não numérico vira `NaN` e a linha continua (a árvore aceita `NaN`). No `nlp`, `text` ausente, nulo ou que não é texto vira texto vazio: a review continua, com `0` tokens e `neu`, e o log conta cada caso em separado (na saída, ela fica igual a um `""` legítimo) | `stream`, `nosql`, `rdd`, `sql`, `ml`, `nlp` |
+| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST`. No `ml`, feature nula, infinita, booleana ou em texto não numérico vira `NaN` e a linha continua (a árvore aceita `NaN`). No `nlp`, `text` ausente, nulo ou que não é texto vira texto vazio: a review continua, com `0` tokens e `neu`, e o log conta cada caso em separado (na saída, ela fica igual a um `""` legítimo) No `dw` e no `viz`, `revenue` vazio ou inválido tira a linha do ranking (sem valor não há posição), com aviso; o `0.00` é receita conhecida e entra | `stream`, `nosql`, `rdd`, `sql`, `ml`, `nlp`, `dw`, `viz` |
 | Preço nulo numa soma | Não soma (semântica do `SUM` do SQL). Se todas as compras de um usuário ou de uma categoria estiverem sem preço, a linha **continua** na saída com a receita **conhecida**, `0.00`, e o log avisa: o contrato define quem entra ("ao menos uma compra") | `rdd`, `sql` |
-| Campo de agrupamento nulo ou vazio (`event_type`, `category`) | Fica fora da saída, com aviso | `stream` (`NULLIF(event_type, '')`), `nosql`, `sql` |
-| Chave duplicada (`product_id` no catálogo, `review_id`) | Fica o primeiro registro, com aviso | `nosql`, `sql`, `nlp`. **Exceção:** no `ml`, `event_id` repetido é **mantido**, com aviso (deduplicar mudaria a divisão treino/teste) |
+| Campo de agrupamento nulo ou vazio (`event_type`, `category`) | Fica fora da saída, com aviso | `stream` (`NULLIF(event_type, '')`), `nosql`, `sql`, `dw`, `viz` (`category` vazia) |
+| Chave duplicada (`product_id` no catálogo, `review_id`) | Fica o primeiro registro, com aviso | `nosql`, `sql`, `nlp`. **Exceção:** no `ml`, `event_id` repetido é **mantido**, com aviso (deduplicar mudaria a divisão treino/teste). **Exceção:** no `dw`, `category` repetida em `revenue_by_category.csv` tem as receitas **somadas** (a receita é aditiva; duas linhas são lidas como somas parciais), com aviso. No `viz`, cada linha é uma posição do ranking: fica a primeira |
 | Identificador em texto (`"2000"`) | Normalizado para inteiro; `"2000.5"`, `"2000.0"` e `true` são inválidos | `nosql`, `rdd` |
-| Preço em texto (`"99.90"`) | Normalizado para float se for literal decimal; `"1_000"`, `"nan"` e `"inf"` são inválidos | `nosql`, `rdd`; no `ml`, a mesma regra vale para as três features |
+| Preço em texto (`"99.90"`) | Normalizado para float se for literal decimal; `"1_000"`, `"nan"` e `"inf"` são inválidos | `nosql`, `rdd`; no `ml`, a mesma regra vale para as três features; no `dw` e no `viz`, a mesma regra vale para `revenue` |
 | Rótulo do `ml` (`converteu`) nulo ou fora de {0, 1} | **O estágio falha** (código 1), com a contagem na mensagem. `"1"` e `1.0` viram `1`; `true`, `3` e `"sim"` são inválidos. Não há como descartar nem corrigir a linha sem mudar a divisão | `ml` |
 | Linha vazia no JSONL | Ignorada: não é um registro | `stream`, `rdd`, `nlp` |
-| Domínio do preço (negativo, mais de 2 casas) | **Não validado nos estágios**: a normalização só converte o tipo. A regra de domínio (preço ≥ 0, no máximo 2 casas) é qualidade de dado e vai para a silver (B11), com quarentena e motivo | — (B11) |
+| BOM (`\ufeff`) no início do arquivo | Lido com `utf-8-sig`: o BOM não cola no primeiro campo (no CSV, cairia no nome da coluna `category`) | `wordcount`, `nlp`, `dw`, `viz` |
+| Soma das receitas ≤ 0 no `viz` | A participação não tem sentido: `pct_share = 0.00` em todas as linhas, com aviso. Com soma > 0 e alguma receita negativa, vale a fórmula do contrato (pode passar de 100 ou ficar negativa), com aviso | `viz` |
+| Domínio do preço (negativo, mais de 2 casas) | **Não validado nos estágios**: a normalização só converte o tipo. A regra de domínio (preço ≥ 0, no máximo 2 casas) é qualidade de dado e vai para a silver (B11), com quarentena e motivo | — (B11); no `dw`, receita negativa entra no ranking como está, com aviso |
 
 No `ml`, o critério é outro: **nenhuma regra muda quais linhas entram no
 `train_test_split`**. Corrigir um valor (virar `NaN`) é permitido; descartar
@@ -569,8 +571,11 @@ cru com o léxico, sem normalizar (ver a seção NLP).
     com vários arquivos de catálogo, "a primeira" deixaria de ter sentido.
   - A entrada precisa ser um diretório (contrato); um arquivo devolve
     código 1 com mensagem.
-  - Não medi o estágio em escala: o `events.parquet` em escala não foi
-    gerado (só o `events.jsonl`, no B3).
+  - Em escala (5 M eventos, `events.parquet` de 89 MB e catálogo de
+    250 mil produtos em 2,5 MB, gerados no B8): ~11 s no container, e o
+    `EXPLAIN` continua mostrando `BroadcastHashJoin`. O Spark decide pela
+    estimativa de tamanho do lado do catálogo, e não pelo tamanho do
+    arquivo; não medi essa estimativa.
 - **O que mudaria em outro cenário:** com um catálogo grande, o join
   deixaria de ser broadcast (o limite padrão é 10 MB) e viraria
   `SortMergeJoin`, com shuffle dos dois lados; a deduplicação passaria
@@ -765,10 +770,140 @@ cru com o léxico, sem normalizar (ver a seção NLP).
     `review_id`) ou gravaria em partes já ordenadas.
 
 ## DW
-(mesmos campos)
+- **Problema:** ranquear as categorias de `revenue_by_category.csv` (3 na
+  amostra, 5 em escala: o gerador tem exatamente 5) e gravar as 5 de maior
+  receita, com empate decidido por `category`. A entrada é o CSV do `sql`,
+  mas a correção roda o `dw` isolado, então ele valida o arquivo em vez de
+  confiar nele.
+- **Escolha:** os papéis de um warehouse (`estagios/dw.py`):
+  - **Carga, em Python:** valida o CSV (regras da tabela de dados sujos) e
+    calcula uma chave inteira em **centavos do valor exibido**:
+    `normalizar_preco` → `formatar_2casas` → centavos.
+  - **Consulta, em Spark SQL:** a view `receitas` (esquema explícito:
+    `category STRING`, `revenue STRING`, `centavos BIGINT`) recebe
+    `ROW_NUMBER() OVER (ORDER BY centavos DESC, category ASC)` e o corte
+    `rank <= 5`, numa consulta guardada como constante
+    (`CONSULTA_TOP_CATEGORIAS`). O texto exibido sai pronto da carga.
+  - **Rank sequencial (1, 2, 3):** o trecho do contrato "`rank` começa em 1
+    para a maior receita. Empate de receita: `category` crescente" põe o
+    desempate na definição do `rank`, o que só faz sentido com ranks
+    distintos. Com rank compartilhado (1, 1, 3), "as 5 categorias" poderia
+    dar 6 linhas.
+- **Alternativas consideradas:**
+  - **Comparar o texto do CSV:** `sorted(["9.50", "10.00"])` dá
+    `['10.00', '9.50']`, a ordem de grandeza errada; e `"10.3"` e
+    `"10.30"` seriam receitas diferentes.
+  - **Ordenar pelo float bruto:** `"10.305"` e `"10.30"` não empatariam,
+    mas os dois aparecem como `10.30` (`f"{10.305:.2f}"` dá `10.30`). O
+    leitor veria duas receitas iguais ordenadas por um valor escondido.
+  - **Centavos dentro do SQL** (`ROUND` ou `CAST AS DECIMAL(…,2)`): o
+    Spark arredonda half-up (`"10.305"` daria 10.31), e o `f"{x:.2f}"` do
+    contrato arredonda o valor binário (10.30). Seriam duas regras para o
+    mesmo número: a armadilha do `sql` (B6).
+  - **Python puro (`sorted`) ou SQLite:** ~0,2 s em vez de ~7 s. O tema do
+    estágio é o warehouse consultado em SQL, e o Spark SQL é o motor dos
+    labs (próximo do Hive) e o mesmo do `sql`. O SQLite é um banco
+    transacional embutido; ele valida o DDL do modelo dimensional, mas não
+    representa o motor analítico.
+  - **`RANK()` ou `DENSE_RANK()`:** dão rank compartilhado, contra a leitura
+    acima.
+  - **Categoria repetida → fica a primeira** (a regra do catálogo): no
+    catálogo, a duplicata é o mesmo produto; aqui, duas linhas `moda` são
+    somas parciais de uma medida aditiva. Ficar com a primeira descartaria
+    receita.
+- **Por que a escolha:**
+  - Uma única regra do CSV ao `rank`: a mesma função que formata a saída
+    decide o empate. O que o leitor vê empatado é tratado como empate.
+  - O SQL ordena uma chave inteira exata e não arredonda nada. A ordem de
+    texto do Spark (bytes UTF-8) é a do `sorted()` do Python (medido no B6).
+  - **Medidas:** amostra ~7,1 s pelo `run.sh` (três medições: 7,25 / 7,16 /
+    7,06 s), quase tudo na subida da JVM; escala ~7,5 s (5 linhas de
+    entrada).
+  - **Testes (10):**
+    - Oráculo em pandas sobre a receita da amostra, calculada à parte (sem o
+      estágio `sql`), com entrada em arquivo e em diretório.
+    - Um caso com `"10.305"`, `"10.30"`, `"10.3"`, `"9.50"` contra
+      `"10.00"`, empate entre a 5ª e a 6ª, e corte em 5.
+    - Verificação da consulta (`ROW_NUMBER` com `centavos`, sem `ROUND`,
+      `CAST`, `RANK`) e do código (o ranking passa por `spark.sql`, sem
+      `orderBy`/`limit` de DataFrame).
+    - Carga com dados sujos, cabeçalho errado (3 casos), só cabeçalho, BOM e
+      avisos.
+    - Três mutações conferidas, todas detectadas: ordenar pelo texto,
+      ficar com a primeira repetida e cortar em 6. A troca por `RANK()` é
+      coberta pela verificação da consulta.
+- **Limitações e riscos:**
+  - **Leitura do rank:** a frase do contrato admite o rank compartilhado.
+    Se a leitura esperada for essa, a saída muda quando houver empate (com
+    os dados do gerador, as 5 receitas não empatam).
+  - **Empate na 5ª posição:** entra a categoria de nome menor, e a outra
+    fica fora sem aviso de "empate no corte". Com 5 categorias no gerador,
+    nunca acontece.
+  - **Soma das repetidas:** se o arquivo inteiro vier duplicado, a receita
+    dobra. O aviso no log é a única defesa.
+  - **Custo:** ~7 s de JVM para ordenar 5 linhas. Aceito pelo tema; num
+    pipeline de produção, o ranking seria uma view no warehouse.
+- **O que mudaria em outro cenário:** com o modelo dimensional carregado
+  num warehouse (`docs/modelo-dimensional.md`), o Top-5 seria uma view
+  sobre a `fato_compra` × `dim_produto`, com a regra de desempate na view,
+  e o estágio só a consultaria.
 
 ## visualização
-(mesmos campos)
+- **Problema:** calcular a participação (`pct_share`) de cada categoria do
+  Top-5 e alimentar o painel; e mostrar resultados em ao menos 2 gráficos
+  (`docs/visualizacao.md`).
+- **Escolha:**
+  - **Estágio:** Python puro (`estagios/viz.py`), linha a linha, sobre no
+    máximo 5 linhas: `pct_share = revenue / Σ revenue do arquivo × 100`,
+    arredondado linha a linha com `formatar_2casas`.
+  - **Gráficos:** matplotlib 3.8.4, **fora da imagem da prova**, em
+    `scripts/graficos/` (Dockerfile próprio fora da raiz, dependências
+    fixadas por `pip freeze`, imagem base por digest, fonte embutida). Em
+    dois passos: `coletar.py` na imagem da prova e `graficos.py` na imagem
+    dos gráficos.
+- **Alternativas consideradas:**
+  - **Spark ou pandas no estágio:** uma divisão por linha sobre ≤ 5 linhas
+    não ganha nada com um motor; o `viz` leva ~0,2 s pelo `run.sh`.
+  - **Forçar a soma em 100** (método do maior resto): mudaria valores que o
+    contrato define linha a linha.
+  - **Soma ≤ 0:** `nan` quebraria o formato de 2 casas, e falhar (código 1)
+    perderia o estágio por um caso de borda. Fica `0.00`, com aviso.
+  - **matplotlib no `Dockerfile` da raiz:** o README pede o ambiente com as
+    bibliotecas do `requirements.txt`; acrescentar outra mudaria o
+    ambiente pedido. Os gráficos são documentação, não saída de estágio.
+  - **PNG sem biblioteca** (Python puro com `zlib`, ou Java2D do JDK):
+    exigiria escrever um rasterizador e desenhar texto sem fonte.
+  - **Gráficos da receita por categoria só em escala, ou do "funil":** as
+    respostas estão no gerador (categoria uniforme, pesos 6:3:1); ver
+    `docs/visualizacao.md`.
+- **Por que a escolha:**
+  - **`pct_share` dentro do Top-5:** a fórmula soma "as revenue do arquivo
+    de entrada", que é o `top_categories.csv`. Com o gerador (5 categorias),
+    é igual à participação no total.
+  - **Arredondamento linha a linha:** na amostra, os `pct_share` somam
+    **100,01** (48,76 + 37,42 + 13,83), e em escala 100,00. O log registra a
+    soma.
+  - **Categoria repetida no `viz` fica a primeira** (e não somada, como no
+    `dw`): aqui cada linha é uma posição do ranking, e a repetida já está
+    contada.
+  - **Gráficos reproduzíveis:** duas gerações seguidas deram PNG com o
+    mesmo sha256. O `dados_graficos.csv` versionado (12 números) permite
+    regerar sem os dados em escala.
+  - **Testes (8):** oráculo com `Decimal` (outro mecanismo) na amostra;
+    entrada em diretório e ordem por `rank`; a soma 99,99 com três receitas
+    iguais; soma zero e negativa; negativa com soma positiva; dados sujos
+    com BOM; só cabeçalho e cabeçalho errado. Duas mutações conferidas,
+    detectadas: saída sem ordenar e só a soma zero tratada.
+- **Limitações e riscos:**
+  - Com mais de 5 categorias, o `pct_share` deixaria de ser a participação
+    no total, e o painel precisaria dizer "do Top-5".
+  - A soma dos `pct_share` pode não dar 100.
+  - Os gráficos não são regenerados pelo pipeline: se os dados mudarem, é
+    preciso rodar os dois passos de novo.
+  - A imagem base fixada por digest pode sumir do Docker Hub com o tempo.
+- **O que mudaria em outro cenário:** num painel de verdade (Superset sobre
+  views no Athena), os gráficos sairiam de consultas a views pré-agregadas
+  da gold, e não de PNG gerados uma vez.
 
 ## pipeline integrado
 (mesmos campos)
