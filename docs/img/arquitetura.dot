@@ -64,6 +64,7 @@ digraph arquitetura {
                 stream [label="stream · Structured Streaming\n← events.jsonl → event_counts.csv", color="#000000", penwidth=2.2];  // implementado no B4
                 rdd    [label="rdd · RDD\n← events.jsonl → revenue_by_user.csv", color="#000000", penwidth=2.2];  // implementado no B6
                 sql    [label="sql · Spark SQL\n← dir: events + products (.parquet)\n→ revenue_by_category.csv", color="#000000", penwidth=2.2];  // implementado no B6
+                dw     [label="dw · Spark SQL (ROW_NUMBER)\n→ top_categories.csv (Top-5)", color="#000000", penwidth=2.2];  // implementado no B8
             }
             subgraph cluster_py {
                 label="Python, sem Spark";
@@ -71,8 +72,7 @@ digraph arquitetura {
                 wordcount [label="wordcount · MapReduce\n← titles.txt → wordcount.csv\n(avaliado isoladamente)", color="#000000", penwidth=2.2];  // implementado no B3
                 nosql     [label="nosql · documentos\n← products.json → catalog_query.json", color="#000000", penwidth=2.2];  // implementado no B5
                 nlp       [label="nlp · léxico (token cru)\n← reviews.jsonl → sentiment.csv", color="#000000", penwidth=2.2];  // implementado no B7
-                dw        [label="dw · Top-5\n→ top_categories.csv"];
-                viz       [label="viz · pct_share\n→ dashboard_dataset.csv"];
+                viz       [label="viz · pct_share\n→ dashboard_dataset.csv", color="#000000", penwidth=2.2];  // implementado no B8
             }
             subgraph cluster_sk {
                 label="pandas + scikit-learn (1 processo)";
@@ -148,7 +148,7 @@ digraph arquitetura {
     subgraph cluster_consumo_local {
         label="4a. Consumo local";
         style="rounded,filled"; fillcolor="#e9f6ea"; color="#4c9a53"; fontsize=13;
-        graficos [label="gráficos PNG\n(docs/img/)"];
+        graficos [label="2 gráficos PNG (docs/img/)\nscripts/graficos/: matplotlib\nem imagem própria, gerados uma vez", color="#000000", penwidth=2.2];  // implementado no B8
         api      [label="API HTTP local (somente leitura)\nGET /health\nGET /receita-por-categoria\nGET /receita-por-categoria/{categoria}\nGET /top-categorias\nGET /resumo"];
         { rank=same; graficos; api; }
     }
@@ -190,7 +190,8 @@ digraph arquitetura {
     dw       -> api [label="top_categories.csv"];
     viz      -> api [label="dashboard_dataset.csv"];
     pipeline -> api [label="pipeline_summary.json"];
-    viz      -> graficos;
+    viz      -> graficos [label="pct_share\n(coletar.py)"];
+    ml       -> graficos [label="acurácia × linha de base\n(coletar.py)"];
 
     athena -> evidencias [label="print + resultado"];
     athena -> nuvemmd    [label="comparação de\nvolume escaneado"];
