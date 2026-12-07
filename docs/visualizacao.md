@@ -26,7 +26,8 @@ nas duas bases, e que o leitor não deduziria sozinho.
 **Leitura:** não vale. Na amostra, `livros` tem 48,76% da receita do Top-5,
 e só 3 das 5 categorias tiveram compras. Em escala, as 5 categorias ficam
 entre 19,66% e 20,20%, quase em partes iguais. Quem decidisse com a amostra
-apostaria em `livros` por causa de 6 compras.
+apostaria em `livros` por causa de **2 compras** (das 6 da amostra inteira;
+`docs/modelo-dimensional.md` §7).
 
 **Por que barras horizontais agrupadas:**
 - **Barras**, porque a pergunta compara magnitudes (porcentagens) entre
@@ -90,14 +91,20 @@ em `docs/analise.md` §2).
 
 ## Cores e acessibilidade
 
-- Azul `#257de0` (amostra, modelo) e laranja `#f47230` (escala) são as duas
-  primeiras cores da paleta categórica de referência. O validador de paleta
-  aprovou o par para daltonismo (ΔE 26,6 na protanopia) e para a visão
-  normal (ΔE 35,2).
-- O laranja tem contraste de 2,88:1 contra o branco, abaixo de 3:1. Por isso
-  **todo valor está escrito** junto da barra, e cada série tem legenda: a
-  identificação nunca depende só da cor.
-- O cinza `#9c9c9c` marca a linha de base, a referência.
+- **Origem das cores:** azul `#257de0` (amostra, modelo) e laranja
+  `#f47230` (escala) são as duas primeiras cores da paleta categórica de
+  referência da *skill* `dataviz` do Claude Code, o assistente de IA usado
+  neste projeto (registro em `docs/USO_DE_IA.md`). O par foi conferido com o
+  validador da mesma *skill* (`validate_palette.js "#257de0,#f47230" --mode
+  light`), que aprovou a separação para daltonismo (ΔE 26,6 na protanopia) e
+  para a visão normal (ΔE 35,2). **Esses ΔE não são verificáveis a partir
+  deste repositório**: o validador não está versionado.
+- **Contraste, verificável:** pela fórmula de contraste do WCAG 2.x contra o
+  branco, o azul dá 4,13:1, o laranja 2,88:1 e o cinza `#9c9c9c` (linha de
+  base) 2,75:1. Os dois últimos ficam abaixo de 3:1. Por isso **todo valor
+  está escrito** junto da barra, e cada série tem legenda: a identificação
+  nunca depende só da cor. Os textos usam `#191919` (17,58:1) e `#666666`
+  (5,74:1).
 
 ## Como os gráficos são gerados
 
