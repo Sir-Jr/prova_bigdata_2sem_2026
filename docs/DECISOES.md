@@ -1026,7 +1026,131 @@ cru com o léxico, sem normalizar (ver a seção NLP).
   falhou.
 
 ## api
-(mesmos campos)
+- **Problema:** servir os resultados agregados por HTTP, em processo próprio,
+  atendendo clientes concorrentes, no container sem rede, pronto em até 30 s,
+  sem escrever nada, com 404/405 em JSON e respostas com chaves ordenadas.
+- **Escolha:** `http.server.ThreadingHTTPServer` da biblioteca padrão
+  (`estagios/api.py`), uma thread por conexão.
+  - **Carga antes da porta:** os 4 arquivos são lidos e validados antes do
+    bind; qualquer falha (arquivo ausente, cabeçalho, `revenue`/`pct_share`
+    sem 2 casas, `rank` que não é inteiro ≥ 1, `rank` repetido, categoria
+    vazia, JSON que não é objeto ou com `NaN`) termina com código 1, sem
+    abrir a porta. É o mesmo "falhar cedo" do pipeline.
+  - **Respostas pré-serializadas:** cada resposta é montada uma vez, em
+    bytes, na carga. Depois disso nada é escrito em estado compartilhado:
+    sem lock.
+  - **Texto, não float:** `revenue` e `pct_share` são repassados como estão
+    no arquivo (validados por `-?\d+\.\d{2}`); `rank` vira inteiro. O
+    `/resumo` é relido e serializado de novo pela mesma `serializar_json`
+    do `escrever_json` (extraída no `saida.py`): sai com chaves ordenadas
+    mesmo se o arquivo não estiver, e com os mesmos bytes quando está.
+  - **`top_categories.csv`**, que nenhuma rota serve: formato validado
+    (falha) e coerência com o `dashboard_dataset.csv` só como aviso. Cada
+    linha do painel precisa existir no top com o mesmo `rank` e `revenue`;
+    o contrário não, porque o `viz` descarta categorias repetidas e o painel
+    pode ter menos linhas. Exigir igualdade recusaria entradas válidas.
+  - **Rotas:** caminhos exatos (`/health/` é 404); query string ignorada;
+    `{categoria}` é um único segmento, decodificado de percent-encoding em
+    UTF-8 estrito depois de separar os segmentos (`%FF` → 400) e comparado
+    sem normalizar (`Livros` → 404). O 404 do caminho vem antes do 405.
+  - **Métodos:** `GET` e `HEAD`. Qualquer outro método, inclusive inventado
+    (um `__getattr__` para `do_*`), recebe 405 com `Allow: GET, HEAD` num
+    caminho existente. O `send_error` do `http.server` é substituído, para
+    que os erros dele (400, 414, 431) também saiam em JSON. Exceção no
+    handler → 500 `{"erro": "erro interno"}`, com traceback no log.
+  - **HEAD:** mesmo status e cabeçalhos do GET (inclusive o
+    `Content-Length`), sem corpo. A RFC 9110 trata o HEAD como o GET sem o
+    corpo, e clientes comuns o usam (`curl -I`, monitores de saúde). Nos
+    erros, o HEAD também sai sem corpo, então não leva o `{"erro": ...}`.
+  - **Encerramento:** o `serve_forever` roda numa thread própria; a
+    principal espera um `threading.Event`; o handler de SIGTERM/SIGINT só
+    marca o evento, e a principal chama `shutdown()` e `server_close()`.
+    Chamar `shutdown()` dentro do handler travaria, porque o handler roda na
+    thread principal e o `shutdown()` espera o laço terminar. O SIGTERM tem
+    handler explícito porque o `exec` do `run.sh` faz do Python o PID 1 no
+    container, e o PID 1 ignora o SIGTERM sem handler.
+  - **Código de saída 0 no SIGTERM e no Ctrl+C:** num serviço, ser
+    encerrado é o fim normal, e o encerramento é limpo (porta fechada). Os
+    estágios em lote continuam com 130 no Ctrl+C, porque ali a interrupção
+    significa trabalho incompleto.
+  - **Porta:** o argparse aceita de 0 a 65535 (fora disso, código 2, como
+    os outros erros de uso); 0 deixa o sistema escolher e o log informa a
+    porta real. Porta em uso: código 1.
+  - **Ajustes do servidor:** fila de conexões (`request_queue_size`) de 128,
+    em vez dos 5 do `socketserver`; timeout de 10 s por conexão; o
+    `server_bind` não chama `socket.getfqdn()`, que consulta o DNS; o
+    `handle_error` manda para o logger o que o `socketserver` imprimiria no
+    stderr (cliente que desconecta antes da resposta vira um aviso de uma
+    linha).
+- **Alternativas consideradas:**
+  - **Flask, FastAPI ou uvicorn:** fariam o roteamento e os erros, mas o
+    ambiente pedido é o do `requirements.txt` (decisão do B2, em
+    "Ambiente").
+  - **`HTTPServer` sequencial:** uma conexão lenta bloqueia todas; falha no
+    requisito de concorrência.
+  - **`asyncio`:** concorrência sem threads, mas sem servidor HTTP na
+    biblioteca padrão: seria preciso escrever o parser HTTP.
+  - **Processos (`ForkingMixIn`):** isolamento que não serve para dados só
+    de leitura e com poucas linhas, e cada processo custa mais que uma
+    thread.
+  - **Subir e responder 500 com arquivo inválido:** esconde o problema
+    atrás de um `/health` que responde `ok`.
+  - **405 para o HEAD:** mais literal (o contrato lista só GET), mas
+    contraria a RFC e quebraria `curl -I`.
+  - **Normalizar maiúsculas na categoria:** duas categorias que diferem só
+    na caixa colidiriam.
+  - **143 no SIGTERM e 130 no Ctrl+C:** segue a convenção 128 + sinal, mas
+    trata o fim normal do serviço como erro.
+- **Por que a escolha:**
+  - **Concorrência:** as threads passam o tempo esperando o socket, e o GIL
+    é liberado durante o I/O. Os dados são imutáveis depois da carga.
+  - **Medido no container** (sem rede, arquivos gerados da amostra pelos
+    estágios `sql → dw → viz` e `pipeline`): do comando ao primeiro
+    `/health` 200 em 0,25–0,27 s (3 rodadas), contra o limite de 30 s; a
+    carga e a abertura da porta levam menos de 0,01 s. O módulo não importa
+    pandas, pyspark nem sklearn (teste). `docker stop`: 418 ms, código 0, e
+    o processo 1 do container é o `python3 -m mercadofacil.cli api`. Com a
+    mutação que remove o handler de SIGTERM, o mesmo `docker stop` terminou
+    com código 137: o SIGTERM foi ignorado e o Docker matou com SIGKILL.
+    Os 4 arquivos ficaram com o mesmo sha256 depois do uso.
+  - **Fila de conexões:** com a fila padrão (5), 50 requisições paralelas
+    levaram 2,3 s, porque o excesso de conexões é recusado e o cliente
+    tenta de novo ~1 s depois; com 128, 0,07 s.
+  - **Testes:** `test_api.py` (servidor numa thread do pytest, porta 0;
+    ~6 s sem os arquivos reais, ~25 s com eles) cobre as 5 rotas,
+    percent-encoding (acento, espaço, `/`, `+`, `%FF`), 404 e 405 em JSON,
+    HEAD sem bytes de corpo (por socket: o `http.client` descarta o corpo de
+    uma resposta a HEAD), requisição malformada, 500, uma conexão pendurada
+    que não bloqueia outra, 50 requisições paralelas, diretório intacto
+    (sha256 e mtime), log fora do stdout, carga com arquivos ausentes e
+    malformados, duplicatas, coerência com o top e os 4 arquivos gerados
+    pelos estágios reais. `test_api_processo.py` (~3 s) sobe a API pelo
+    `run.sh` em processo próprio: pronta em até 30 s, SIGTERM e SIGINT com
+    código 0 e porta fechada, encerramento com conexão pendurada, porta em
+    uso e arquivo faltando com código 1 sem abrir a porta.
+  - **Mutações conferidas (10), todas detectadas:** `HTTPServer` sequencial
+    (no teste da conexão pendurada, com timeout de 10 s no servidor × 2 s
+    no cliente, escolhidos juntos), `shutdown()` dentro do handler de sinal
+    com o laço na thread principal (trava; o teste de SIGTERM estoura),
+    sem handler de SIGTERM, HEAD com corpo, 405 antes do 404, `unquote` com
+    `errors="replace"`, sem o `send_error` em JSON, `revenue` passando por
+    float, sem o `handle_error` e a fila padrão. Duas sobreviveram à 1ª
+    versão dos testes e levaram a testes melhores: o HEAD com corpo (o
+    `http.client` não lê o corpo) e o float (`-0.00` e `1234567890123.45`
+    voltam iguais do float; só um valor acima de 2⁵³ muda).
+- **Limitações e riscos:**
+  - Threads sem limite: cada conexão abre uma thread, e muitas conexões
+    lentas consomem memória até o timeout de 10 s de cada uma.
+  - HTTP/1.0: uma requisição por conexão.
+  - Sem autenticação nem TLS (serviço local de consulta).
+  - Os dados são lidos uma vez: arquivos novos exigem reiniciar a API.
+  - O prazo até o SIGKILL no `docker stop` sem handler foi de ~1 s neste
+    Docker (o padrão documentado do Docker é 10 s); não foi investigado,
+    porque com o handler o encerramento acontece antes.
+- **O que mudaria em outro cenário:** em produção, um servidor de aplicação
+  (gunicorn com workers, ou uvicorn) atrás de um proxy com TLS e limite de
+  conexões, e os dados lidos de views pré-agregadas (Athena ou um banco)
+  em vez de arquivos carregados na inicialização.
 
 ## Nuvem (AWS)
 Uma entrada para cada decisão abaixo, com os mesmos campos:

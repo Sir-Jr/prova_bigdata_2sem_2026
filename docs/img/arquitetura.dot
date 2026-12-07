@@ -149,7 +149,7 @@ digraph arquitetura {
         label="4a. Consumo local";
         style="rounded,filled"; fillcolor="#e9f6ea"; color="#4c9a53"; fontsize=13;
         graficos [label="2 gráficos PNG (docs/img/)\nscripts/graficos/: matplotlib\nem imagem própria, gerados uma vez", color="#000000", penwidth=2.2];  // implementado no B8
-        api      [label="API HTTP local (somente leitura)\nGET /health\nGET /receita-por-categoria\nGET /receita-por-categoria/{categoria}\nGET /top-categorias\nGET /resumo"];
+        api      [label="API HTTP local (somente leitura)\nThreadingHTTPServer: uma thread por conexão\nGET /health\nGET /receita-por-categoria\nGET /receita-por-categoria/{categoria}\nGET /top-categorias\nGET /resumo", color="#000000", penwidth=2.2];  // implementado no B10
         { rank=same; graficos; api; }
     }
     subgraph cluster_consumo_nuvem {
