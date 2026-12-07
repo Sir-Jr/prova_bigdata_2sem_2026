@@ -16,7 +16,8 @@ aws-lab/data/
 
 # Terraform e credenciais (nunca versionar)
 .terraform/
-.terraform.lock.hcl
+# O .terraform.lock.hcl é VERSIONADO (só hashes do provider, sem segredo):
+# garante o mesmo binário do provider para todos (recomendação da HashiCorp).
 *.tfstate
 *.tfstate.*
 *.tfplan

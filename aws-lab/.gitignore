@@ -4,7 +4,7 @@
 
 # --- Artefatos do Terraform ---
 .terraform/
-.terraform.lock.hcl
+# .terraform.lock.hcl é versionado (hashes do provider; ver .gitignore da raiz).
 *.tfstate
 *.tfstate.*
 *.tfplan

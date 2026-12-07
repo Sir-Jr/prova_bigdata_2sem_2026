@@ -1,0 +1,16 @@
+# Copie para terraform.tfvars (ignorado pelo git) e troque pelos seus valores.
+# O ARN da LabRole está em AWS Details do Learner Lab (ou: aws iam get-role --role-name LabRole).
+# Os valores abaixo são fictícios.
+
+lab_role_arn = "arn:aws:iam::123456789012:role/LabRole"
+bucket_name  = "mercadofacil-0000000-exemplo"
+
+# Opcionais (padrões em variables.tf):
+# glue_worker_type     = "G.1X"
+# glue_workers         = 2
+# glue_timeout_minutos = 30
+# bucket_via           = "cloudformation"  # ou "cli", se a SCP negar o CloudFormation
+# bucket_bloquear_publico = true           # desligue só a garantia que a SCP negar
+# bucket_criptografia     = true
+# bucket_ownership        = true
+# criar_workgroup      = true              # false: usa o workgroup primary
