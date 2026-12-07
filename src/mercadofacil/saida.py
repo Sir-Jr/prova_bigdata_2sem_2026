@@ -81,10 +81,19 @@ def escrever_csv(
     return total
 
 
+def serializar_json(dados: Any) -> str:
+    """Texto JSON do projeto: chaves ordenadas, UTF-8 sem escapes, sem NaN.
+
+    Usado pelo :func:`escrever_json` e pelas respostas da API, para que o
+    mesmo dado saia com os mesmos bytes nos dois lugares.
+    """
+    return json.dumps(
+        dados, sort_keys=True, ensure_ascii=False, indent=2, allow_nan=False
+    ) + "\n"
+
+
 def escrever_json(caminho: Path, dados: Any) -> None:
     """Grava JSON em UTF-8 com chaves ordenadas (e recusa NaN/Infinity)."""
-    texto = json.dumps(
-        dados, sort_keys=True, ensure_ascii=False, indent=2, allow_nan=False
-    )
+    texto = serializar_json(dados)
     with _arquivo_atomico(caminho) as arquivo:
-        arquivo.write(texto + "\n")
+        arquivo.write(texto)

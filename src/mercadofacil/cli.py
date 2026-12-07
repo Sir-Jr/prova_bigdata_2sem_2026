@@ -29,6 +29,7 @@ USO_INVALIDO = 2
 INTERROMPIDO = 130
 
 PORTA_PADRAO = 8000
+PORTA_MAXIMA = 65535
 
 log = logging.getLogger("mercadofacil")
 
@@ -39,6 +40,17 @@ class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> None:  # type: ignore[override]
         self.print_usage(sys.stderr)
         self.exit(USO_INVALIDO, f"erro: {message}\n")
+
+
+def _porta(texto: str) -> int:
+    """Tipo do ``--port``: inteiro de 0 a 65535 (fora disso, código 2)."""
+    try:
+        porta = int(texto)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"porta não é um inteiro: {texto!r}") from None
+    if not 0 <= porta <= PORTA_MAXIMA:
+        raise argparse.ArgumentTypeError(f"porta fora de 0..{PORTA_MAXIMA}: {porta}")
+    return porta
 
 
 def _criar_parser() -> argparse.ArgumentParser:
@@ -59,8 +71,9 @@ def _criar_parser() -> argparse.ArgumentParser:
         help="arquivo de saída (obrigatório, exceto no estágio api)",
     )
     parser.add_argument(
-        "--port", dest="porta", type=int, default=PORTA_PADRAO,
-        help=f"porta HTTP do estágio api (padrão {PORTA_PADRAO})",
+        "--port", dest="porta", type=_porta, default=PORTA_PADRAO,
+        help=f"porta HTTP do estágio api, de 0 a {PORTA_MAXIMA} "
+        f"(padrão {PORTA_PADRAO}; 0 = o sistema escolhe uma livre)",
     )
     return parser
 
