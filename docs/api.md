@@ -72,7 +72,10 @@ Cabeçalhos em toda resposta: `Content-Type: application/json; charset=utf-8` e
 
 - `revenue` e `pct_share` saem como **texto com 2 casas**, exatamente como
   estão nos arquivos (sem passar por float: `12345678901234567.89` continua
-  assim). `rank` sai como **inteiro**.
+  assim). `rank` sai como **inteiro**. Duas exceções, no
+  `revenue_by_category.csv`, ambas para mostrar a mesma receita que o `dw`
+  usou para ranquear: categoria repetida tem as receitas **somadas** (soma
+  exata) e `-0.00` sai como `0.00`.
 - A ordem por `category` é a dos code points do Unicode (`"Zebra"` antes de
   `"livros"`; `"eletrônicos"` depois de `"eletronicos"`), a mesma do `ORDER BY`
   do `sql`.
@@ -84,6 +87,9 @@ Cabeçalhos em toda resposta: `Content-Type: application/json; charset=utf-8` e
 - Caminhos **exatos**: `/health/` (barra no fim), `/HEALTH` e `/top-categorias/`
   respondem `404`.
 - A **query string é ignorada**: `/health?x=1` responde como `/health`.
+- Barras iniciais repetidas são reduzidas a uma pelo próprio `http.server`
+  (proteção contra redirecionamento aberto): `//health` responde como
+  `/health`.
 - `{categoria}` é o único segmento depois de `/receita-por-categoria/`,
   decodificado de percent-encoding em UTF-8 **depois** de separar os segmentos.
   Assim, uma categoria com barra é pedida como `a%2Fb`, e `+` continua sendo
@@ -114,12 +120,18 @@ O `404` do caminho é decidido **antes** do `405`: `POST /nao-existe` é `404`.
 
 Os 4 arquivos são lidos e validados **antes de abrir a porta**. Se um faltar ou
 estiver fora do formato (cabeçalho, `revenue`/`pct_share` sem 2 casas, `rank`
-que não é inteiro ≥ 1, `rank` repetido no painel, categoria vazia, JSON que não
+que não é inteiro ≥ 1, `rank` repetido, categoria vazia, JSON que não
 é objeto ou contém `NaN`), o processo termina com código `1` e uma mensagem com
 o arquivo e o motivo. Porta em uso também termina com código `1`.
 
+`rank` repetido é recusado tanto no `dashboard_dataset.csv` quanto no
+`top_categories.csv` (a ordem ficaria ambígua).
+
 Casos que **não** impedem a subida, com aviso no log:
-- categoria repetida em `revenue_by_category.csv`: fica a primeira;
+- categoria repetida em `revenue_by_category.csv`: as receitas são **somadas**,
+  a mesma regra do `dw`, que lê o mesmo arquivo (a receita é aditiva; duas
+  linhas da mesma categoria são somas parciais). Assim `/receita-por-categoria`
+  mostra a receita que o `dw` usou para ranquear;
 - categoria repetida em `dashboard_dataset.csv`: fica a de menor `rank`;
 - linhas do painel que não existem em `top_categories.csv` com o mesmo `rank` e
   `revenue` (os arquivos podem vir de execuções diferentes).
@@ -238,7 +250,7 @@ curl -s -I localhost:8000/resumo                         # HEAD: cabeçalhos, se
   "erro": "caminho inexistente: /x"
 }
 {
-  "erro": "método POST não permitido; use GET"
+  "erro": "método POST não permitido; use GET ou HEAD"
 }
 ```
 

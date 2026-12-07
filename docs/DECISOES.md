@@ -43,7 +43,7 @@ mesmas em todos os estágios, e as de normalização ficam num lugar só
 | Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST`. No `ml`, feature nula, infinita, booleana ou em texto não numérico vira `NaN` e a linha continua (a árvore aceita `NaN`). No `nlp`, `text` ausente, nulo ou que não é texto vira texto vazio: a review continua, com `0` tokens e `neu`, e o log conta cada caso em separado (na saída, ela fica igual a um `""` legítimo). No `dw` e no `viz`, `revenue` vazio ou inválido tira a linha do ranking (sem valor não há posição), com aviso; o `0.00` é receita conhecida e entra | `stream`, `nosql`, `rdd`, `sql`, `ml`, `nlp`, `dw`, `viz` |
 | Preço nulo numa soma | Não soma (semântica do `SUM` do SQL). Se todas as compras de um usuário ou de uma categoria estiverem sem preço, a linha **continua** na saída com a receita **conhecida**, `0.00`, e o log avisa: o contrato define quem entra ("ao menos uma compra") | `rdd`, `sql` |
 | Campo de agrupamento nulo ou vazio (`event_type`, `category`) | Fica fora da saída, com aviso | `stream` (`NULLIF(event_type, '')`), `nosql`, `sql`, `dw`, `viz` (`category` vazia) |
-| Chave duplicada (`product_id` no catálogo, `review_id`) | Fica o primeiro registro, com aviso | `nosql`, `sql`, `nlp`. **Exceção:** no `ml`, `event_id` repetido é **mantido**, com aviso (deduplicar mudaria a divisão treino/teste). **Exceção:** no `dw`, `category` repetida em `revenue_by_category.csv` tem as receitas **somadas** (a receita é aditiva; duas linhas são lidas como somas parciais), com aviso. No `viz`, cada linha é uma posição do ranking: fica a de menor `rank` (no empate, a primeira do arquivo) |
+| Chave duplicada (`product_id` no catálogo, `review_id`) | Fica o primeiro registro, com aviso | `nosql`, `sql`, `nlp`. **Exceção:** no `ml`, `event_id` repetido é **mantido**, com aviso (deduplicar mudaria a divisão treino/teste). **Exceção:** no `dw` e na `api`, `category` repetida em `revenue_by_category.csv` tem as receitas **somadas** (a receita é aditiva; duas linhas são lidas como somas parciais), com aviso: os dois estágios leem o mesmo arquivo e precisam mostrar a mesma receita. No `viz`, cada linha é uma posição do ranking: fica a de menor `rank` (no empate, a primeira do arquivo) |
 | Identificador em texto (`"2000"`) | Normalizado para inteiro; `"2000.5"`, `"2000.0"` e `true` são inválidos | `nosql`, `rdd` |
 | Preço em texto (`"99.90"`) | Normalizado para float se for literal decimal; `"1_000"`, `"nan"` e `"inf"` são inválidos | `nosql`, `rdd`; no `ml`, a mesma regra vale para as três features; no `dw` e no `viz`, a mesma regra vale para `revenue` |
 | Rótulo do `ml` (`converteu`) nulo ou fora de {0, 1} | **O estágio falha** (código 1), com a contagem na mensagem. `"1"` e `1.0` viram `1`; `true`, `3` e `"sim"` são inválidos. Não há como descartar nem corrigir a linha sem mudar a divisão | `ml` |
@@ -1040,7 +1040,17 @@ cru com o léxico, sem normalizar (ver a seção NLP).
     bytes, na carga. Depois disso nada é escrito em estado compartilhado:
     sem lock.
   - **Texto, não float:** `revenue` e `pct_share` são repassados como estão
-    no arquivo (validados por `-?\d+\.\d{2}`); `rank` vira inteiro. O
+    no arquivo (validados por `-?\d+\.\d{2}`); `rank` vira inteiro.
+  - **Categoria repetida em `revenue_by_category.csv`: soma**, a regra do
+    `dw` (tabela "Regras de dados sujos"). Os dois estágios leem o mesmo
+    arquivo, e uma repetição significa a mesma coisa nos dois: somas
+    parciais de uma medida aditiva. Com "fica a primeira" (a 1ª versão),
+    `/receita-por-categoria/x` mostraria uma receita diferente da que o
+    `dw` usou para ranquear `x` (apontado na revisão do B10). A soma é
+    exata (`Decimal`) e, como no `dw`, `-0.00` vira `0.00`; um teste
+    compara a API com o `dw.carregar` sobre o mesmo arquivo. Diferente do
+    `dashboard_dataset.csv`, em que cada linha é uma posição do ranking e
+    fica a de menor `rank`, como no `viz`. O
     `/resumo` é relido e serializado de novo pela mesma `serializar_json`
     do `escrever_json` (extraída no `saida.py`): sai com chaves ordenadas
     mesmo se o arquivo não estiver, e com os mesmos bytes quando está.
@@ -1049,7 +1059,9 @@ cru com o léxico, sem normalizar (ver a seção NLP).
     linha do painel precisa existir no top com o mesmo `rank` e `revenue`;
     o contrário não, porque o `viz` descarta categorias repetidas e o painel
     pode ter menos linhas. Exigir igualdade recusaria entradas válidas.
-  - **Rotas:** caminhos exatos (`/health/` é 404); query string ignorada;
+  - **Rotas:** caminhos exatos (`/health/` é 404); query string ignorada
+    (o alvo é cortado no `?`: o `urlsplit` leria `//x/y` como host `x`;
+    pela rede, o `http.server` já reduz barras iniciais repetidas a uma);
     `{categoria}` é um único segmento, decodificado de percent-encoding em
     UTF-8 estrito depois de separar os segmentos (`%FF` → 400) e comparado
     sem normalizar (`Livros` → 404). O 404 do caminho vem antes do 405.
@@ -1128,7 +1140,11 @@ cru com o léxico, sem normalizar (ver a seção NLP).
     `run.sh` em processo próprio: pronta em até 30 s, SIGTERM e SIGINT com
     código 0 e porta fechada, encerramento com conexão pendurada, porta em
     uso e arquivo faltando com código 1 sem abrir a porta.
-  - **Mutações conferidas (10), todas detectadas:** `HTTPServer` sequencial
+  - **Mutações conferidas (14), todas detectadas.** Depois da revisão:
+    "fica a primeira" em vez da soma, sem a regra do `-0.00`, `urlsplit`
+    no lugar do corte no `?` e o laço sem registrar a própria falha (que
+    iria para o `threading.excepthook`, direto no stderr; agora vai para o
+    logger e vira a causa do erro com código 1). Na 1ª versão (10): `HTTPServer` sequencial
     (no teste da conexão pendurada, com timeout de 10 s no servidor × 2 s
     no cliente, escolhidos juntos), `shutdown()` dentro do handler de sinal
     com o laço na thread principal (trava; o teste de SIGTERM estoura),
@@ -1144,9 +1160,13 @@ cru com o léxico, sem normalizar (ver a seção NLP).
   - HTTP/1.0: uma requisição por conexão.
   - Sem autenticação nem TLS (serviço local de consulta).
   - Os dados são lidos uma vez: arquivos novos exigem reiniciar a API.
-  - O prazo até o SIGKILL no `docker stop` sem handler foi de ~1 s neste
-    Docker (o padrão documentado do Docker é 10 s); não foi investigado,
-    porque com o handler o encerramento acontece antes.
+  - O prazo até o SIGKILL no `docker stop` depende do ambiente: neste
+    (Docker 29.5.3, Docker Desktop), o `docker inspect` mostra
+    `StopTimeout=1` nos containers criados sem `--stop-timeout` (a imagem
+    não define o valor; vem da configuração do daemon), e um `sleep 60`
+    como PID 1 também morre em ~1,1 s com 137. Com outro prazo, sem o
+    handler a espera seria maior; com o handler, o encerramento leva
+    ~0,4 s em qualquer caso.
 - **O que mudaria em outro cenário:** em produção, um servidor de aplicação
   (gunicorn com workers, ou uvicorn) atrás de um proxy com TLS e limite de
   conexões, e os dados lidos de views pré-agregadas (Athena ou um banco)
