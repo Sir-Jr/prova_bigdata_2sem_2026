@@ -40,14 +40,20 @@ mesmas em todos os estágios, e as de normalização ficam num lugar só
 | Situação | Regra | Onde vale |
 |---|---|---|
 | Registro sem chave válida (JSON quebrado, sem `product_id` / `user_id` válido) | Descartado, com contagem no log: sem chave, não há a quem atribuí-lo | `nosql`, `rdd`; no `sql`, produto sem `product_id` não casa com nenhuma compra (aviso no log) |
-| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST` | `stream`, `nosql`, `rdd`, `sql` |
+| Campo inválido fora da chave (ex.: `"price": "abc"`) | **Vira `null`**; o registro continua (é contado, é compra). No `sql`, de forma explícita, com `TRY_CAST`. No `ml`, feature nula, infinita, booleana ou em texto não numérico vira `NaN` e a linha continua (a árvore aceita `NaN`) | `stream`, `nosql`, `rdd`, `sql`, `ml` |
 | Preço nulo numa soma | Não soma (semântica do `SUM` do SQL). Se todas as compras de um usuário ou de uma categoria estiverem sem preço, a linha **continua** na saída com a receita **conhecida**, `0.00`, e o log avisa: o contrato define quem entra ("ao menos uma compra") | `rdd`, `sql` |
 | Campo de agrupamento nulo ou vazio (`event_type`, `category`) | Fica fora da saída, com aviso | `stream` (`NULLIF(event_type, '')`), `nosql`, `sql` |
-| Chave duplicada (`product_id` no catálogo) | Fica o primeiro registro, com aviso | `nosql`, `sql` |
+| Chave duplicada (`product_id` no catálogo) | Fica o primeiro registro, com aviso | `nosql`, `sql`. **Exceção:** no `ml`, `event_id` repetido é **mantido**, com aviso (deduplicar mudaria a divisão treino/teste) |
 | Identificador em texto (`"2000"`) | Normalizado para inteiro; `"2000.5"`, `"2000.0"` e `true` são inválidos | `nosql`, `rdd` |
-| Preço em texto (`"99.90"`) | Normalizado para float se for literal decimal; `"1_000"`, `"nan"` e `"inf"` são inválidos | `nosql`, `rdd` |
+| Preço em texto (`"99.90"`) | Normalizado para float se for literal decimal; `"1_000"`, `"nan"` e `"inf"` são inválidos | `nosql`, `rdd`; no `ml`, a mesma regra vale para as três features |
+| Rótulo do `ml` (`converteu`) nulo ou fora de {0, 1} | **O estágio falha** (código 1), com a contagem na mensagem. `"1"` e `1.0` viram `1`; `true`, `3` e `"sim"` são inválidos. Não há como descartar nem corrigir a linha sem mudar a divisão | `ml` |
 | Linha vazia no JSONL | Ignorada: não é um registro | `stream`, `rdd` |
 | Domínio do preço (negativo, mais de 2 casas) | **Não validado nos estágios**: a normalização só converte o tipo. A regra de domínio (preço ≥ 0, no máximo 2 casas) é qualidade de dado e vai para a silver (B11), com quarentena e motivo | — (B11) |
+
+No `ml`, o critério é outro: **nenhuma regra muda quais linhas entram no
+`train_test_split`**. Corrigir um valor (virar `NaN`) é permitido; descartar
+ou deduplicar linhas não, porque mudaria a divisão e deixaria a acurácia
+incomparável sem aviso. Quando só descartar resolveria (rótulo), o estágio falha.
 
 A padronização de texto (caixa, espaços, acentos) e a quarentena com motivo
 por linha ficam para a camada silver (B11).
@@ -570,7 +576,92 @@ por linha ficam para a camada silver (B11).
   para a camada silver, e a consulta leria o catálogo já limpo.
 
 ## ML
-(mesmos campos)
+- **Problema:** prever `converteu` a partir de `price`, `price_ratio` e
+  `user_bucket` (60 linhas na amostra, 54 com `0` e 6 com `1`) e reportar a
+  acurácia no teste. O contrato fixa a configuração, então o resultado só
+  é comparável com o da correção se as **mesmas linhas, na mesma ordem**,
+  chegarem ao `train_test_split`.
+- **Escolha:** pandas + scikit-learn num processo só, sem Spark
+  (`estagios/ml.py`). `pd.read_parquet` lê só as colunas usadas, na ordem
+  física do arquivo. X é montado a partir da constante `FEATURES`, na ordem
+  do contrato, e o estágio chama `train_test_split(test_size=0.3,
+  random_state=42, shuffle=True)` e `DecisionTreeClassifier(random_state=42)`.
+  A saída é `float(round(accuracy_score(...), 4))`, gravada pelo
+  `escrever_json`. Não usa o `formatar_2casas`: a acurácia é uma proporção
+  de 0 a 1 com 4 casas, e não um valor monetário ou percentual.
+- **Alternativas consideradas:**
+  - **MLlib** (o Spark dos labs): outro algoritmo de árvore e outra
+    divisão, então o resultado não seria comparável. O contrato pede o
+    scikit-learn.
+  - **Spark só para ler o Parquet** e depois `toPandas()`: o treino
+    continuaria num processo só. A JVM só somaria tempo: o `sql`, com
+    Spark, leva ~8 s na amostra, e o `ml` leva ~1,1 s, quase todo na
+    importação das bibliotecas (~1,1 s medidos só para os `import`).
+  - **Descartar ou preencher linhas sujas** (média, zero): as duas opções
+    mudam a divisão. Medido na amostra: tirar uma linha antes da divisão
+    leva a acurácia de 0,9444 a 0,8889. Ver o critério na seção "Regras
+    de dados sujos".
+  - **Ordenar a entrada por `event_id`**: na amostra não muda nada (o
+    gerador já grava ordenado), mas com outra entrada o estágio se
+    afastaria do contrato. Inverter a ordem das linhas leva a acurácia a
+    0,8333.
+  - **Aceitar um diretório de `part-*`** como `features.parquet`: não
+    verifiquei se a ordem de leitura de vários arquivos é garantida, e a
+    ordem decide a divisão. O estágio recusa esse caso (código 1). Aceita
+    o arquivo ou o diretório que **contém** o arquivo, como `nosql` e
+    `rdd`.
+- **Por que a escolha:**
+  - **Dados sujos sem mudar as linhas:** a árvore do scikit-learn 1.4.2
+    aceita `NaN` nas features (suporte nativo desde a 1.3, com o
+    `splitter="best"` padrão). Testei na imagem: o `fit` com `NaN` roda, e
+    o com infinito dá erro (`Input X contains infinity`). Por isso
+    infinito, texto não numérico e booleano viram `NaN` (regra do preço
+    em texto, `normalizacao.normalizar_preco`), e a linha continua.
+  - **Rótulo:** o scikit-learn recusa `NaN` no `y`, mas **aceita** um `3`
+    sem aviso e treina com 3 classes. Nos dois casos o estágio falha com a
+    contagem: descartar a linha deixaria a acurácia incomparável sem
+    ninguém perceber, e o código 1 torna o problema visível.
+  - **Linha de base no log:** o teste tem 18 linhas com 2 positivas. O
+    modelo acerta 17 e a linha de base "sempre 0" acerta 16. O log
+    registra os dois números, porque a acurácia sozinha esconde o
+    desbalanceamento (análise em `docs/analise.md`).
+  - **`event_type_idx` fora das features:** ela é o próprio rótulo
+    codificado de outra forma (vazamento). Um teste mostra que, com ela,
+    a acurácia vai a 1,0. A explicação fica em `docs/analise.md`.
+  - **Testes (17):**
+    - Oráculo com o código do contrato escrito à parte, na amostra
+      (arquivo e diretório).
+    - Espiões que conferem as colunas e os parâmetros que chegam ao
+      `train_test_split` e à árvore.
+    - Ordem das linhas preservada, diretório de `part-*` e coluna ausente.
+    - Features sujas, duplicatas, quatro tipos de rótulo inválido,
+      rótulo em texto e float, poucas linhas e uma classe só.
+    - Linha de base no log e evidência do vazamento.
+    - Duas mutações conferidas: trocar a ordem das features e ordenar a
+      entrada fazem os testes falharem.
+- **Limitações e riscos:**
+  - **Memória de uma máquina:** o scikit-learn carrega tudo em memória. Em
+    escala, o limite é a RAM do container, e não o cluster. Não medi o
+    estágio em escala (o `features.parquet` em escala não foi gerado).
+  - **Comparabilidade:** o estágio só é comparável com a correção se a
+    entrada for o mesmo arquivo, na mesma ordem. O código é determinístico,
+    mas não protege contra uma entrada reordenada antes de chegar a ele.
+  - **Amostra pequena:** com 18 linhas no teste, um único exemplo separa o
+    modelo da linha de base, e a ordem muda a acurácia em 0,11. Na amostra,
+    o número não sustenta uma conclusão sobre a qualidade do modelo.
+  - **`NaN` muda o modelo:** manter a linha preserva a divisão, mas a
+    árvore decide para que lado vai o `NaN`. O resultado com dados sujos
+    não é igual ao de dados limpos, só é comparável com quem aplicar a
+    mesma regra.
+- **O que mudaria em outro cenário:**
+  - **Dados maiores que a memória:** se o contrato permitisse, eu usaria o
+    MLlib (`DecisionTreeClassifier` do `pyspark.ml`), aceitando outro
+    resultado.
+  - **Entrada gerada pelo Spark** (diretório de `part-*`): eu ordenaria
+    por uma chave estável (`event_id`) **e** documentaria que isso troca a
+    comparabilidade com a ordem física pela reprodutibilidade.
+  - **Métrica livre:** reportaria F1 e recall da classe 1, que mostram o
+    desbalanceamento escondido pela acurácia.
 
 ## NLP
 (mesmos campos)
