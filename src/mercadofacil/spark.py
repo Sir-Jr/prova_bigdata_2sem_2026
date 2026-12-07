@@ -45,6 +45,14 @@ def _opcoes_java_sem_dns() -> str:
     return f"-Djdk.net.hosts.file={arquivo}"
 
 
+def _exportar_pacote_para_workers() -> None:
+    """Garante que a pasta que contém ``mercadofacil`` esteja no PYTHONPATH."""
+    raiz = str(Path(__file__).resolve().parents[1])  # .../src
+    atuais = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if raiz not in atuais:
+        os.environ["PYTHONPATH"] = os.pathsep.join([raiz, *atuais])
+
+
 def criar_sessao(nome_app: str = "mercadofacil") -> "SparkSession":
     """Cria (ou reaproveita) uma SparkSession ``local[*]`` sem rede e sem UI."""
     # Container sem rede: força o loopback para o Spark não depender do DNS.
@@ -52,6 +60,10 @@ def criar_sessao(nome_app: str = "mercadofacil") -> "SparkSession":
     # Driver e workers Python usam o mesmo interpretador.
     os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
     os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
+    # Os workers Python (map/filter de RDD) importam funções deste pacote pelo
+    # nome. Eles herdam o PYTHONPATH do ambiente, não o sys.path do driver: o
+    # run.sh já o exporta, mas o pytest (pythonpath no pytest.ini) não.
+    _exportar_pacote_para_workers()
 
     from pyspark.sql import SparkSession
 

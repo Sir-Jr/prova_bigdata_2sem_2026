@@ -20,13 +20,12 @@ from __future__ import annotations
 
 import json
 import logging
-import math
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from mercadofacil.documentos import ChaveDuplicada, Colecao
+from mercadofacil.normalizacao import ValorInvalido, normalizar_inteiro, normalizar_preco
 from mercadofacil.saida import escrever_json
 
 NOME_ARQUIVO = "products.json"
@@ -52,17 +51,9 @@ Produto = dict[str, Any]
 
 log = logging.getLogger("mercadofacil.nosql")
 
-_INTEIRO = re.compile(r"[+-]?\d+")
-# Literal decimal: recusa o que o float() aceitaria a mais ("1_000", "nan", "inf").
-_DECIMAL = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
-
 
 class CatalogoInvalido(ValueError):
     """O texto não é um catálogo: não é JSON válido ou não é um array."""
-
-
-class ValorInvalido(ValueError):
-    """Um campo de um produto não pode ser normalizado."""
 
 
 @dataclass(frozen=True)
@@ -93,44 +84,13 @@ class Analise:
 
 # ------------------------------------------------------------------ normalização
 def normalizar_product_id(valor: Any) -> int:
-    """``2000``, ``"2000"`` e ``2000.0`` viram ``2000``; o resto é inválido.
-
-    ``bool`` é testado antes de ``int`` porque, em Python, ``True`` é um ``int``.
-    """
-    if isinstance(valor, bool):
-        raise ValorInvalido(f"product_id booleano: {valor!r}")
-    if isinstance(valor, int):
-        return valor
-    if isinstance(valor, float):
-        if math.isfinite(valor) and valor.is_integer():
-            return int(valor)
-        raise ValorInvalido(f"product_id não inteiro: {valor!r}")
-    if isinstance(valor, str) and _INTEIRO.fullmatch(valor.strip()):
-        return int(valor.strip())
-    raise ValorInvalido(f"product_id inválido: {valor!r}")
+    """Chave do produto: regra de ``normalizar_inteiro`` (normalizacao.py)."""
+    return normalizar_inteiro(valor, "product_id")
 
 
 def normalizar_price(valor: Any) -> float | None:
-    """``100`` → ``100.0``, ``"99.90"`` → ``99.9``; ``None`` continua ``None``.
-
-    Recusa booleanos, valores não finitos (NaN, infinito) e texto que não seja
-    um literal decimal (ex.: ``"abc"``, ``"1_000"``, ``"nan"``).
-    """
-    if valor is None:
-        return None
-    if isinstance(valor, bool):
-        raise ValorInvalido(f"price booleano: {valor!r}")
-    if isinstance(valor, (int, float)):
-        numero = float(valor)
-    elif isinstance(valor, str):
-        if not _DECIMAL.fullmatch(valor.strip()):
-            raise ValorInvalido(f"price não numérico: {valor!r}")
-        numero = float(valor.strip())
-    else:
-        raise ValorInvalido(f"price inválido: {valor!r}")
-    if not math.isfinite(numero):
-        raise ValorInvalido(f"price não finito: {valor!r}")
-    return numero
+    """Preço do produto: regra de ``normalizar_preco`` (normalizacao.py)."""
+    return normalizar_preco(valor, "price")
 
 
 def _normalizar_texto(campo: str, valor: Any) -> str | None:
