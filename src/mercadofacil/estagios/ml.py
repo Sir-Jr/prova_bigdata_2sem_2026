@@ -223,6 +223,9 @@ def treinar_e_avaliar(x: pd.DataFrame, y: pd.Series) -> Resultado:
     modelo = DecisionTreeClassifier(random_state=SEMENTE)
     modelo.fit(x_treino, y_treino)
     previsto = modelo.predict(x_teste)
+    # round(x, 4) literal do contrato. No scikit-learn 1.4.2 o accuracy_score
+    # devolve float do Python, então é o round do Python (teste
+    # test_round_do_contrato_e_o_do_python). O float() só garante o tipo no JSON.
     acuracia = float(round(accuracy_score(y_teste, previsto), CASAS_ACURACIA))
 
     # Linha de base: sempre a classe mais frequente no treino. Só para o log.

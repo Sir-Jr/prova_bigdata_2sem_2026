@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import accuracy_score
 from sklearn.model_selection import train_test_split
 from sklearn.tree import DecisionTreeClassifier
 
@@ -29,7 +30,7 @@ def _oraculo(tabela: pd.DataFrame, colunas: list[str] = COLUNAS_CONTRATO) -> flo
         tabela[colunas], tabela["converteu"], test_size=0.3, random_state=42, shuffle=True
     )
     modelo = DecisionTreeClassifier(random_state=42).fit(x_tr, y_tr)
-    return round(float((modelo.predict(x_te) == y_te.to_numpy()).mean()), 4)
+    return round(accuracy_score(y_te, modelo.predict(x_te)), 4)
 
 
 def _rodar(origem: Path, destino: Path) -> tuple[int, Any]:
@@ -100,6 +101,20 @@ def test_ordem_das_linhas_e_preservada(tmp_path: Path, amostra: pd.DataFrame) ->
     _, dados = _rodar(_gravar(invertida, tmp_path), tmp_path / "m.json")
     assert dados["accuracy"] == _oraculo(invertida)
     assert _oraculo(invertida) != _oraculo(amostra), "o caso precisa distinguir as ordens"
+
+
+def test_round_do_contrato_e_o_do_python() -> None:
+    """O round(x, 4) do contrato age sobre um float do Python nesta versão.
+
+    O ``round`` do Python arredonda o valor binário exato; o de um
+    ``numpy.float64`` usa ``np.round`` (multiplica, arredonda e divide), e os
+    dois divergem em frações como 1/160 = 0.00625. Se o ``accuracy_score``
+    passasse a devolver ``numpy.float64``, o ``round(x, 4)`` literal mudaria
+    de algoritmo; este teste avisa.
+    """
+    assert type(accuracy_score([0, 1, 1], [0, 1, 0])) is float
+    assert round(1 / 160, 4) == 0.0063
+    assert round(np.float64(1 / 160), 4) == 0.0062
 
 
 # ------------------------------------------------------------------ entrada

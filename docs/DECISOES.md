@@ -629,7 +629,7 @@ cru com o léxico, sem normalizar (ver a seção NLP).
   - **`event_type_idx` fora das features:** ela é o próprio rótulo
     codificado de outra forma (vazamento). Um teste mostra que, com ela,
     a acurácia vai a 1,0. A explicação fica em `docs/analise.md`.
-  - **Testes (17):**
+  - **Testes (18):**
     - Oráculo com o código do contrato escrito à parte, na amostra
       (arquivo e diretório).
     - Espiões que conferem as colunas e os parâmetros que chegam ao
@@ -638,6 +638,11 @@ cru com o léxico, sem normalizar (ver a seção NLP).
     - Features sujas, duplicatas, quatro tipos de rótulo inválido,
       rótulo em texto e float, poucas linhas e uma classe só.
     - Linha de base no log e evidência do vazamento.
+    - O `round(x, 4)` do contrato: na 1.4.2 o `accuracy_score` devolve
+      `float` do Python, então vale o `round` do Python. Um teste trava essa
+      premissa, porque o `round` de um `numpy.float64` usa outro algoritmo e
+      diverge em frações como 1/160 (0,0063 contra 0,0062). Medi 1.023
+      frações k/n com n ≤ 3.000 em que os dois diferem.
     - Duas mutações conferidas: trocar a ordem das features e ordenar a
       entrada fazem os testes falharem.
 - **Limitações e riscos:**
