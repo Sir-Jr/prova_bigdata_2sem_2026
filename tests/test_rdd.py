@@ -90,7 +90,10 @@ def test_lazy_evaluation_so_a_acao_executa() -> None:
 @pytest.mark.parametrize("entrada", ["arquivo", "diretorio"])
 def test_estagio_na_amostra_contra_oraculo(entrada: str, tmp_path: Path) -> None:
     origem = EVENTOS if entrada == "arquivo" else AMOSTRA
-    assert _rodar(origem, tmp_path / "revenue_by_user.csv") == _oraculo()
+    resultado = _rodar(origem, tmp_path / "revenue_by_user.csv")
+    assert resultado == _oraculo()
+    # Formato lido da saída do estágio (não do oráculo): 2 casas sempre.
+    assert all(re.fullmatch(r"\d+\.\d{2}", receita) for _, receita in resultado[1:])
 
 
 def test_dados_sujos_ordem_numerica_e_arredondamento(
@@ -114,16 +117,42 @@ def test_dados_sujos_ordem_numerica_e_arredondamento(
     with caplog.at_level(logging.WARNING, logger="mercadofacil.rdd"):
         resultado = _rodar(origem, tmp_path / "saida.csv")
 
-    # 999 antes de 1000: ordem numérica (a de texto inverteria).
-    assert resultado == [["user_id", "revenue"], ["999", "0.30"], ["1000", "10.00"]]
+    # 999 antes de 1000: ordem numérica (a de texto inverteria). O usuário 5
+    # só tem compra sem preço: entra com a receita conhecida, 0.00.
+    assert resultado == [
+        ["user_id", "revenue"], ["5", "0.00"], ["999", "0.30"], ["1000", "10.00"],
+    ]
     for trecho in (
         "1 linhas inválidas", "1 compras sem user_id", "2 compras sem price",
-        "1 compras com price inválido", "1 usuários só com compras sem preço",
+        "1 compras com price inválido",
+        "1 usuários só com compras sem preço aparecem com receita conhecida 0.00",
     ):
         assert trecho in caplog.text, trecho
 
 
-def test_sem_compras_grava_so_cabecalho_e_e_deterministico(tmp_path: Path) -> None:
+def test_particionamento_diferente_da_o_mesmo_resultado() -> None:
+    # Muda a ordem das somas parciais: 1 partição × redistribuído em 7.
+    # Com preços de 2 casas, a formatação absorve a diferença do float.
+    import random
+
+    gerador = random.Random(42)
+    linhas = [
+        json.dumps({"event_type": "purchase", "user_id": gerador.randint(1, 5),
+                    "price": round(gerador.uniform(0.01, 500.0), 2)})
+        for _ in range(3000)
+    ]
+    with sessao_spark("teste-particoes") as spark:
+        sc = spark.sparkContext
+        uma = rdd.montar_receita(sc.parallelize(linhas, 1)).collect()
+        sete = rdd.montar_receita(sc.parallelize(linhas, 1).repartition(7)).collect()
+    formatar = lambda pares: [(u, f"{v:.2f}") for u, v in pares]  # noqa: E731
+    assert [u for u, _ in uma] == [u for u, _ in sete] == [1, 2, 3, 4, 5]
+    # O teste só prova algo se a ordem das somas mudou de fato o float bruto.
+    assert uma != sete, "os particionamentos deveriam gerar somas brutas diferentes"
+    assert formatar(uma) == formatar(sete)
+
+
+def test_execucoes_repetidas_dao_o_mesmo_arquivo(tmp_path: Path) -> None:
     origem = tmp_path / "events.jsonl"
     origem.write_text('{"event_type": "view", "user_id": 1, "price": 1}\n', encoding="utf-8")
     assert _rodar(origem, tmp_path / "a.csv") == [["user_id", "revenue"]]
@@ -140,6 +169,3 @@ def test_diretorio_sem_eventos_retorna_1(tmp_path: Path) -> None:
     assert not destino.exists()
 
 
-def test_receita_tem_duas_casas() -> None:
-    linhas = _oraculo()[1:]
-    assert linhas and all(re.fullmatch(r"\d+\.\d{2}", receita) for _, receita in linhas)

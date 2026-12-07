@@ -166,16 +166,18 @@ def executar(entrada: Path, saida: Path) -> None:
     for descricao, quantidade in problemas.items():
         if quantidade:
             log.warning("%d %s", quantidade, descricao)
+    # Quem entra é definido pelo contrato ("ao menos uma compra"): um usuário
+    # só com compras sem preço entra, com a receita conhecida (0.00), e o log
+    # avisa. Excluí-lo esconderia uma compra que existiu.
     sem_receita = [usuario for usuario, total in resultado if total is None]
     if sem_receita:
         log.warning(
-            "%d usuários só com compras sem preço ficam fora da saída: %s",
-            len(sem_receita), sem_receita[:10],
+            "%d usuários só com compras sem preço aparecem com receita conhecida "
+            "0.00: %s", len(sem_receita), sem_receita[:10],
         )
     linhas = [
-        (str(usuario), formatar_2casas(total))
+        (str(usuario), formatar_2casas(0.0 if total is None else total))
         for usuario, total in resultado
-        if total is not None
     ]
     log.info("%d usuários com compra", len(linhas))
     escrever_csv(saida, CABECALHO, linhas)
