@@ -17,6 +17,8 @@ if [[ "${1:-}" == "--comparacao" ]]; then
 elif [[ $# -gt 0 ]]; then
   echo "uso: $0 [--comparacao]" >&2; exit 2
 fi
+# GLUE_WORKERS=<n> muda o número de workers só nesta execução (medição de escala).
+[[ -n "${GLUE_WORKERS:-}" ]] && EXTRA+=(--worker-type "${GLUE_WORKER_TYPE:-G.1X}" --number-of-workers "$GLUE_WORKERS")
 RUN=$(aws glue start-job-run --job-name "$JOB" "${EXTRA[@]}" --query JobRunId --output text)
 echo "$(agora): ${JOB} iniciado (${RUN})"
 

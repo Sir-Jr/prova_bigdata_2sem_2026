@@ -109,6 +109,17 @@ def test_crawlers_apontam_para_o_que_o_job_grava() -> None:
         encoding="utf-8")
 
 
+def test_crawlers_so_depois_do_bucket() -> None:
+    # O alvo do crawler vem de uma variável, sem referência à stack: sem o
+    # depends_on, o Terraform criava o crawler em paralelo com o bucket e o
+    # Glue recusava o alvo (404), como na 1ª sessão do B13.
+    tf = (INFRA / "glue.tf").read_text(encoding="utf-8")
+    for nome in ("gold", "silver"):
+        bloco = re.search(r'resource "aws_glue_crawler" "%s" \{(.*?)\n\}' % nome, tf,
+                          flags=re.DOTALL).group(1)
+        assert "depends_on = [terraform_data.esvaziador]" in bloco, nome
+
+
 def test_consultas_usam_as_tabelas_dos_crawlers() -> None:
     tabelas = {"receita_por_categoria", "receita_mensal_por_categoria"}
     for arquivo in (SCRIPTS / "athena").glob("gold_*.sql"):
@@ -121,7 +132,11 @@ def test_consultas_usam_as_tabelas_dos_crawlers() -> None:
 
 
 def test_sem_segredos_versionaveis() -> None:
-    assert not list(INFRA.glob("*.tfvars")) and not list(INFRA.glob("*.tfstate*"))
+    # terraform.tfvars e *.tfstate existem durante uma sessão do Lab: o que se
+    # exige é que fiquem fora do git (teste do .gitignore) e da imagem.
+    dockerignore = (RAIZ / ".dockerignore").read_text(encoding="utf-8")
+    for padrao in ("*.tfvars", "*.tfstate"):
+        assert padrao in dockerignore, padrao
     exemplo = (INFRA / "terraform.tfvars.example").read_text(encoding="utf-8")
     contas = set(re.findall(r"\b\d{12}\b", exemplo))
     assert contas == {"123456789012"}  # só a conta fictícia
@@ -154,3 +169,33 @@ def test_scripts_da_nuvem_carregam_credenciais_sem_exibir() -> None:
         texto = script.read_text(encoding="utf-8")
         assert not re.search(r"(cat|echo|env\b).*\.env", texto.replace("aws-lab/.env (", "")), \
             script
+
+
+def test_mascara_cobre_a_conta_inteira_e_a_truncada() -> None:
+    # B13: o Terraform encurta o ARN ("us-east-1:033871...") e o sed de 12
+    # dígitos deixava passar os 6 primeiros dígitos da conta.
+    entrada = ("id=arn:aws:cloudformation:us-east-1:123456...t/x\n"
+               "conta 123456789012 chave AKIAABCDEFGHIJKLMNOP\n")
+    for script in ("comum.sh", "registrar.sh"):
+        texto = (SCRIPTS / script).read_text(encoding="utf-8")
+        regras = re.search(r"sed -uE '([^']+)'", texto).group(1)
+        saida = subprocess.run(["sed", "-E", regras], input=entrada, text=True,
+                               capture_output=True, check=True).stdout
+        assert not re.search(r"\d{6}", saida), (script, saida)
+        assert "AKIA" not in saida, script
+    encerrar = (SCRIPTS / "encerrar_sessao.sh").read_text(encoding="utf-8")
+    assert "destroy -auto-approve -no-color 2>&1 | mascarar" in encerrar
+    assert 'read -r -p' in encerrar and '"$CONFIRMA" == "sim"' in encerrar
+
+
+def test_credenciais_validadas_com_chamada_real() -> None:
+    # B13: o sts responde até com as credenciais canceladas (voc-cancel-cred).
+    comum = (SCRIPTS / "comum.sh").read_text(encoding="utf-8")
+    assert "aws sts get-caller-identity" in comum
+    assert "aws s3api list-buckets" in comum
+
+
+def test_envio_com_paralelismo_configuravel() -> None:
+    envio = (SCRIPTS / "enviar_raw.sh").read_text(encoding="utf-8")
+    assert '"${S3_PARALELO:-}"' in envio and "max_concurrent_requests" in envio
+    assert "AWS_CONFIG_FILE" in envio and 'rm -f "${CONFIG_TMP:?}"' in envio

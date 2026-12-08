@@ -51,6 +51,11 @@ resource "aws_glue_job" "etl" {
 # tabela com o nome dela (um alvo só em gold/ poderia agrupar as duas pastas
 # numa tabela com partição falsa).
 resource "aws_glue_crawler" "gold" {
+  # O caminho do alvo vem de uma variável (sem referência à stack): sem este
+  # depends_on, o crawler era criado em paralelo com o bucket, e o Glue
+  # recusava o alvo (404). O esvaziador só existe depois do bucket.
+  depends_on = [terraform_data.esvaziador]
+
   name          = "${var.nome_projeto}-gold"
   database_name = aws_glue_catalog_database.mercadofacil.name
   role          = var.lab_role_arn
@@ -73,6 +78,11 @@ resource "aws_glue_crawler" "gold" {
 # Crawler da silver de eventos e da cópia sem partição: as duas organizações
 # da mesma tabela comparadas no Athena (aws-lab/nuvem.md, seção 3).
 resource "aws_glue_crawler" "silver" {
+  # O caminho do alvo vem de uma variável (sem referência à stack): sem este
+  # depends_on, o crawler era criado em paralelo com o bucket, e o Glue
+  # recusava o alvo (404). O esvaziador só existe depois do bucket.
+  depends_on = [terraform_data.esvaziador]
+
   name          = "${var.nome_projeto}-silver"
   database_name = aws_glue_catalog_database.mercadofacil.name
   role          = var.lab_role_arn
