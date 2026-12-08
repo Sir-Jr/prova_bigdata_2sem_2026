@@ -1,0 +1,32 @@
+$ aws-lab/scripts/executar_glue.sh --comparacao # 2026-12-08 01:20:58 -03
+
+aws: [ERROR]: An error occurred (InvalidInputException) when calling the StartJobRun operation: Please set both Worker Type and Number of Workers.
+# código de saída: 254
+$ aws-lab/scripts/executar_glue.sh --comparacao # 2026-12-08 01:21:39 -03
+2026-12-08 01:21:43 -03: mercadofacil-etl iniciado (jr_74274309844d9d095d71d0efcac0dd27441ad4cda77a60e4ae11519e1b2e1f98)
+2026-12-08 01:21:44 -03: RUNNING
+2026-12-08 01:22:16 -03: RUNNING
+2026-12-08 01:22:48 -03: RUNNING
+2026-12-08 01:23:19 -03: RUNNING
+2026-12-08 01:23:51 -03: RUNNING
+2026-12-08 01:24:23 -03: RUNNING
+2026-12-08 01:24:54 -03: RUNNING
+2026-12-08 01:25:26 -03: RUNNING
+2026-12-08 01:25:57 -03: RUNNING
+2026-12-08 01:26:29 -03: RUNNING
+----------------------------------------------------------
+|                        GetJobRun                       |
++-------------------+------------------------------------+
+|  Erro             |  None                              |
+|  Estado           |  SUCCEEDED                         |
+|  ExecucaoSegundos |  300                               |
+|  Fim              |  2026-12-08T01:26:49.169000-03:00  |
+|  GlueVersion      |  4.0                               |
+|  Inicio           |  2026-12-08T01:21:42.467000-03:00  |
+|  Tipo             |  G.1X                              |
+|  Workers          |  6                                 |
++-------------------+------------------------------------+
+DPU-horas = 300 s × 6 workers × 1 DPU / 3600 = 0.5000
+2026-12-08 01:27:07 -03: métricas do job (_metricas):
+{"copia_sem_particao": {"arquivos": 115, "registros": 5000000}, "events": {"linhas_vazias": 0, "por_motivo": {}, "quarentena": 0, "registros_raw": 5000000, "silver": 5000000}, "gold": {"compras_sem_produto": 0, "receita_mensal_por_categoria": 575, "receita_por_categoria": 5}, "products": {"por_motivo": {}, "quarentena": 0, "registros_raw": 250000, "silver": 250000}}
+# código de saída: 0

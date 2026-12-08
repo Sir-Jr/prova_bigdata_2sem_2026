@@ -1,0 +1,14 @@
+$ aws-lab/scripts/enviar_raw.sh aws-lab/data/escala # 2026-12-08 00:25:58 -03
+2026-12-08 00:25:59 -03: enviando aws-lab/data/escala → s3://mercadofacil-6325269/raw/
+2026-12-08 01:02:31 -03: conteúdo de s3://mercadofacil-6325269/raw/
+2026-12-08 00:26:02  623.7 MiB raw/events.jsonl
+2026-12-08 00:07:58   84.8 MiB raw/events.parquet
+2026-12-08 00:07:59   45.8 MiB raw/features.parquet
+2026-12-08 00:08:00   33.6 MiB raw/products.json
+2026-12-08 00:08:00    2.3 MiB raw/products.parquet
+2026-12-08 00:51:54  143.5 MiB raw/reviews.jsonl
+2026-12-08 00:12:51    5.0 MiB raw/titles.txt
+
+Total Objects: 7
+   Total Size: 938.7 MiB
+# código de saída: 0

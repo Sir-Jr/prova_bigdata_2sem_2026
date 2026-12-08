@@ -1,0 +1,243 @@
+$ terraform -chdir=aws-lab/infra plan -no-color -input=false -out=tfplan # 2026-12-08 00:07:05 -03
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  + create
+
+Terraform will perform the following actions:
+
+  # aws_athena_workgroup.mercadofacil[0] will be created
+  + resource "aws_athena_workgroup" "mercadofacil" {
+      + arn           = (known after apply)
+      + force_destroy = true
+      + id            = (known after apply)
+      + name          = "mercadofacil"
+      + state         = "ENABLED"
+      + tags_all      = (known after apply)
+
+      + configuration {
+          + bytes_scanned_cutoff_per_query     = 10737418240
+          + enforce_workgroup_configuration    = true
+          + publish_cloudwatch_metrics_enabled = false
+          + requester_pays_enabled             = false
+
+          + result_configuration {
+              + output_location = "s3://mercadofacil-6325269/athena-results/"
+
+              + encryption_configuration {
+                  + encryption_option = "SSE_S3"
+                }
+            }
+        }
+    }
+
+  # aws_cloudformation_stack.bucket[0] will be created
+  + resource "aws_cloudformation_stack" "bucket" {
+      + id            = (known after apply)
+      + name          = "mercadofacil-bucket"
+      + on_failure    = "DELETE"
+      + outputs       = (known after apply)
+      + parameters    = (known after apply)
+      + policy_body   = (known after apply)
+      + tags_all      = (known after apply)
+      + template_body = jsonencode(
+            {
+              + AWSTemplateFormatVersion = "2010-09-09"
+              + Description              = "Bucket privado do pipeline MercadoFacil (gerenciado pelo Terraform)"
+              + Outputs                  = {
+                  + BucketName = {
+                      + Value = {
+                          + Ref = "Bucket"
+                        }
+                    }
+                }
+              + Resources                = {
+                  + Bucket = {
+                      + DeletionPolicy = "Delete"
+                      + Properties     = {
+                          + BucketEncryption               = {
+                              + ServerSideEncryptionConfiguration = [
+                                  + {
+                                      + ServerSideEncryptionByDefault = {
+                                          + SSEAlgorithm = "AES256"
+                                        }
+                                    },
+                                ]
+                            }
+                          + BucketName                     = "mercadofacil-6325269"
+                          + OwnershipControls              = {
+                              + Rules = [
+                                  + {
+                                      + ObjectOwnership = "BucketOwnerEnforced"
+                                    },
+                                ]
+                            }
+                          + PublicAccessBlockConfiguration = {
+                              + BlockPublicAcls       = true
+                              + BlockPublicPolicy     = true
+                              + IgnorePublicAcls      = true
+                              + RestrictPublicBuckets = true
+                            }
+                        }
+                      + Type           = "AWS::S3::Bucket"
+                    }
+                }
+            }
+        )
+    }
+
+  # aws_glue_catalog_database.mercadofacil will be created
+  + resource "aws_glue_catalog_database" "mercadofacil" {
+      + arn          = (known after apply)
+      + catalog_id   = (known after apply)
+      + description  = "Tabelas da gold (crawler gold) e da silver de eventos (comparação no Athena)"
+      + id           = (known after apply)
+      + location_uri = (known after apply)
+      + name         = "mercadofacil"
+      + tags_all     = (known after apply)
+
+      + create_table_default_permission (known after apply)
+    }
+
+  # aws_glue_crawler.gold will be created
+  + resource "aws_glue_crawler" "gold" {
+      + arn           = (known after apply)
+      + database_name = "mercadofacil"
+      + id            = (known after apply)
+      + name          = "mercadofacil-gold"
+      + role          = "arn:aws:iam::************:role/LabRole"
+      + tags_all      = (known after apply)
+
+      + s3_target {
+          + exclusions = [
+              + "**_SUCCESS",
+              + "**.crc",
+              + "**/_*",
+            ]
+          + path       = "s3://mercadofacil-6325269/gold/receita_por_categoria/"
+        }
+      + s3_target {
+          + exclusions = [
+              + "**_SUCCESS",
+              + "**.crc",
+              + "**/_*",
+            ]
+          + path       = "s3://mercadofacil-6325269/gold/receita_mensal_por_categoria/"
+        }
+
+      + schema_change_policy {
+          + delete_behavior = "DEPRECATE_IN_DATABASE"
+          + update_behavior = "UPDATE_IN_DATABASE"
+        }
+    }
+
+  # aws_glue_crawler.silver will be created
+  + resource "aws_glue_crawler" "silver" {
+      + arn           = (known after apply)
+      + database_name = "mercadofacil"
+      + id            = (known after apply)
+      + name          = "mercadofacil-silver"
+      + role          = "arn:aws:iam::************:role/LabRole"
+      + tags_all      = (known after apply)
+
+      + s3_target {
+          + exclusions = [
+              + "**_SUCCESS",
+              + "**.crc",
+              + "**/_*",
+            ]
+          + path       = "s3://mercadofacil-6325269/silver/events/"
+        }
+      + s3_target {
+          + exclusions = [
+              + "**_SUCCESS",
+              + "**.crc",
+              + "**/_*",
+            ]
+          + path       = "s3://mercadofacil-6325269/analise/events_sem_particao/"
+        }
+
+      + schema_change_policy {
+          + delete_behavior = "DEPRECATE_IN_DATABASE"
+          + update_behavior = "UPDATE_IN_DATABASE"
+        }
+    }
+
+  # aws_glue_job.etl will be created
+  + resource "aws_glue_job" "etl" {
+      + arn               = (known after apply)
+      + default_arguments = {
+          + "--TempDir"                          = "s3://mercadofacil-6325269/glue-temp/"
+          + "--enable-continuous-cloudwatch-log" = "true"
+          + "--enable-metrics"                   = "true"
+          + "--job-language"                     = "python"
+          + "--raw"                              = "s3://mercadofacil-6325269/raw/"
+          + "--saida"                            = "s3://mercadofacil-6325269"
+        }
+      + description       = "raw -> silver + quarentena -> gold (aws-lab/job/etl_mercadofacil.py)"
+      + glue_version      = "4.0"
+      + id                = (known after apply)
+      + max_capacity      = (known after apply)
+      + max_retries       = 0
+      + name              = "mercadofacil-etl"
+      + number_of_workers = 2
+      + role_arn          = "arn:aws:iam::************:role/LabRole"
+      + tags_all          = (known after apply)
+      + timeout           = 30
+      + worker_type       = "G.1X"
+
+      + command {
+          + name            = "glueetl"
+          + python_version  = "3"
+          + runtime         = (known after apply)
+          + script_location = "s3://mercadofacil-6325269/scripts/etl_mercadofacil.py"
+        }
+
+      + execution_property {
+          + max_concurrent_runs = 1
+        }
+
+      + notification_property (known after apply)
+    }
+
+  # aws_s3_object.script_etl[0] will be created
+  + resource "aws_s3_object" "script_etl" {
+      + acl                    = (known after apply)
+      + bucket                 = "mercadofacil-6325269"
+      + bucket_key_enabled     = (known after apply)
+      + checksum_crc32         = (known after apply)
+      + checksum_crc32c        = (known after apply)
+      + checksum_sha1          = (known after apply)
+      + checksum_sha256        = (known after apply)
+      + content_type           = (known after apply)
+      + etag                   = "3cb073d156ace158018a345238daf4bb"
+      + force_destroy          = false
+      + id                     = (known after apply)
+      + key                    = "scripts/etl_mercadofacil.py"
+      + kms_key_id             = (known after apply)
+      + server_side_encryption = (known after apply)
+      + source                 = "./../job/etl_mercadofacil.py"
+      + storage_class          = (known after apply)
+      + tags_all               = (known after apply)
+      + version_id             = (known after apply)
+    }
+
+  # terraform_data.esvaziador will be created
+  + resource "terraform_data" "esvaziador" {
+      + id               = (known after apply)
+      + input            = "mercadofacil-6325269"
+      + output           = (known after apply)
+      + triggers_replace = [
+          + "mercadofacil-6325269",
+        ]
+    }
+
+Plan: 8 to add, 0 to change, 0 to destroy.
+
+─────────────────────────────────────────────────────────────────────────────
+
+Saved the plan to: tfplan
+
+To perform exactly these actions, run the following command to apply:
+    terraform apply "tfplan"
+# código de saída: 0

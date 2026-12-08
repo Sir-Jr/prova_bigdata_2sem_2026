@@ -1,0 +1,9 @@
+$ docker run --rm --network none -v /home/sirla/desenvolvimento/prova_bigdata_implementador:/app:ro -w /app mercadofacil python aws-lab/scripts/comparar_nuvem_local.py aws-lab/data/reduzido/lake aws-lab/data/nuvem_reduzido # 2026-12-07 20:48:54 -03
+- [OK] _metricas iguais (contagens por camada e por motivo)
+- [OK] gold receita_por_categoria igual, linha a linha
+- [OK] gold receita_mensal_por_categoria igual, linha a linha
+- [OK] silver events: mesmo conjunto de event_id
+- [OK] silver products: mesmo conjunto de product_id
+- [OK] quarentena igual (base, motivo e linha original de cada registro)
+- [OK] gold na nuvem com revenue decimal(22,2) (lido: decimal128(22, 2))
+# código de saída: 0

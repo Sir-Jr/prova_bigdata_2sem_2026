@@ -1,0 +1,21 @@
+$ bash -c 
+echo "state: $(terraform -chdir=aws-lab/infra state list | wc -l) recursos"
+aws cloudformation describe-stacks --stack-name mercadofacil-bucket 2>&1 | tail -1
+echo "buckets mercadofacil/glue-assets: $(aws s3api list-buckets --query "length(Buckets[?starts_with(Name, \`mercadofacil\`) || starts_with(Name, \`aws-glue-assets\`)])" --output text)"
+echo "bancos: $(aws glue get-databases --query "length(DatabaseList[?Name==\`mercadofacil\`])" --output text)"
+echo "crawlers: $(aws glue list-crawlers --query "length(CrawlerNames)" --output text) | jobs: $(aws glue list-jobs --query "length(JobNames)" --output text)"
+echo "workgroup: $(aws athena list-work-groups --query "length(WorkGroups[?Name==\`mercadofacil\`])" --output text)"
+for g in $(aws logs describe-log-groups --log-group-name-prefix /aws-glue --query "logGroups[].logGroupName" --output text); do aws logs delete-log-group --log-group-name "$g" && echo "log apagado: $g"; done
+echo "logs /aws-glue restantes: $(aws logs describe-log-groups --log-group-name-prefix /aws-glue --query "length(logGroups)" --output text)" # 2026-12-08 02:19:08 -03
+state: 0 recursos
+aws: [ERROR]: An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id mercadofacil-bucket does not exist
+buckets mercadofacil/glue-assets: 0
+bancos: 0
+crawlers: 0 | jobs: 0
+workgroup: 0
+log apagado: /aws-glue/crawlers
+log apagado: /aws-glue/jobs/error
+log apagado: /aws-glue/jobs/logs-v2
+log apagado: /aws-glue/jobs/output
+logs /aws-glue restantes: 0
+# código de saída: 0

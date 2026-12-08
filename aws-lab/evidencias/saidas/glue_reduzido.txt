@@ -1,0 +1,23 @@
+$ aws-lab/scripts/executar_glue.sh # 2026-12-07 20:45:43 -03
+2026-12-07 20:45:46 -03: mercadofacil-etl iniciado (jr_8b737af791c2485df5c6efdaa69698914d94ba5d28d66bcbefe8f04521ab2847)
+2026-12-07 20:45:47 -03: RUNNING
+2026-12-07 20:46:18 -03: RUNNING
+2026-12-07 20:46:49 -03: RUNNING
+2026-12-07 20:47:22 -03: RUNNING
+2026-12-07 20:47:53 -03: RUNNING
+----------------------------------------------------------
+|                        GetJobRun                       |
++-------------------+------------------------------------+
+|  Erro             |  None                              |
+|  Estado           |  SUCCEEDED                         |
+|  ExecucaoSegundos |  117                               |
+|  Fim              |  2026-12-07T20:47:54.302000-03:00  |
+|  GlueVersion      |  4.0                               |
+|  Inicio           |  2026-12-07T20:45:44.953000-03:00  |
+|  Tipo             |  G.1X                              |
+|  Workers          |  2                                 |
++-------------------+------------------------------------+
+DPU-horas = 117 s × 2 workers × 1 DPU / 3600 = 0.0650
+2026-12-07 20:48:30 -03: métricas do job (_metricas):
+{"events": {"linhas_vazias": 72, "por_motivo": {"EVENT_ID_AUSENTE": 89, "EVENT_ID_CONFLITANTE": 180, "EVENT_ID_DUPLICADO": 86, "EVENT_TYPE_FORA_DO_DOMINIO": 76, "JSON_INVALIDO": 85, "PRECO_INVALIDO": 89, "PRECO_MAIS_DE_2_CASAS": 98, "PRECO_NEGATIVO": 78, "PRODUCT_ID_AUSENTE": 83, "TS_AUSENTE": 86, "USER_ID_INVALIDO": 76}, "quarentena": 1026, "registros_raw": 100176, "silver": 99150}, "gold": {"compras_sem_produto": 17, "receita_mensal_por_categoria": 15, "receita_por_categoria": 5}, "products": {"por_motivo": {"CATEGORIA_AUSENTE": 5, "PRECO_NEGATIVO": 5, "PRODUCT_ID_DUPLICADO": 5}, "quarentena": 15, "registros_raw": 5005, "silver": 4990}}
+# código de saída: 0

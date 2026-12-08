@@ -1,0 +1,9 @@
+$ bash -c for p in raw silver/events silver/products quarentena gold _metricas scripts; do printf "%-18s " "$p"; aws s3 ls s3://mercadofacil-6325269/$p/ --recursive --summarize --region us-east-1 | grep -E "Total (Objects|Size)" | tr "\n" " "; echo; done # 2026-12-08 01:20:46 -03
+raw                Total Objects: 7    Total Size: 984256527 
+silver/events      Total Objects: 115    Total Size: 99025484 
+silver/products    Total Objects: 1    Total Size: 2506307 
+quarentena         Total Objects: 0    Total Size: 0 
+gold               Total Objects: 2    Total Size: 10628 
+_metricas          Total Objects: 1    Total Size: 306 
+scripts            Total Objects: 1    Total Size: 27023 
+# código de saída: 0

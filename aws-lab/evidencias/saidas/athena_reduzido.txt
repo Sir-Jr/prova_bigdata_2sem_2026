@@ -1,0 +1,9 @@
+$ python3 aws-lab/scripts/athena.py consulta aws-lab/scripts/athena/gold_receita_por_categoria.sql # 2026-12-07 20:51:21 -03
+2026-12-07 20:51:23 -03 | gold_receita_por_categoria.sql | SUCCEEDED | 206 bytes escaneados | motor 387 ms | total 545 ms
+category | revenue | compras
+moda | 501501.52 | 1978
+livros | 500610.89 | 1967
+eletronicos | 497329.69 | 1985
+esporte | 491995.43 | 1945
+casa | 468934.47 | 1858
+# código de saída: 0

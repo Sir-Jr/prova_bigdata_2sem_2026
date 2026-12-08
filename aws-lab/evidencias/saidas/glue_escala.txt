@@ -1,0 +1,51 @@
+$ aws-lab/scripts/executar_glue.sh # 2026-12-08 01:02:42 -03
+2026-12-08 01:02:48 -03: mercadofacil-etl iniciado (jr_f13d9cc4c09fc4329c86b7eee1f6589c94f228b28d4c7c3b3829e14c2a213320)
+2026-12-08 01:02:49 -03: RUNNING
+2026-12-08 01:03:21 -03: RUNNING
+2026-12-08 01:03:53 -03: RUNNING
+2026-12-08 01:04:24 -03: RUNNING
+2026-12-08 01:04:58 -03: RUNNING
+2026-12-08 01:05:30 -03: RUNNING
+2026-12-08 01:06:01 -03: RUNNING
+2026-12-08 01:06:33 -03: RUNNING
+2026-12-08 01:07:05 -03: RUNNING
+2026-12-08 01:07:37 -03: RUNNING
+2026-12-08 01:08:08 -03: RUNNING
+2026-12-08 01:08:40 -03: RUNNING
+2026-12-08 01:09:11 -03: RUNNING
+2026-12-08 01:09:43 -03: RUNNING
+2026-12-08 01:10:14 -03: RUNNING
+2026-12-08 01:10:46 -03: RUNNING
+2026-12-08 01:11:18 -03: RUNNING
+2026-12-08 01:11:49 -03: RUNNING
+2026-12-08 01:12:21 -03: RUNNING
+2026-12-08 01:12:55 -03: RUNNING
+2026-12-08 01:13:26 -03: RUNNING
+2026-12-08 01:13:58 -03: RUNNING
+2026-12-08 01:14:30 -03: RUNNING
+2026-12-08 01:15:01 -03: RUNNING
+2026-12-08 01:15:33 -03: RUNNING
+2026-12-08 01:16:05 -03: RUNNING
+2026-12-08 01:16:36 -03: RUNNING
+2026-12-08 01:17:08 -03: RUNNING
+2026-12-08 01:17:39 -03: RUNNING
+2026-12-08 01:18:11 -03: RUNNING
+2026-12-08 01:18:42 -03: RUNNING
+2026-12-08 01:19:14 -03: RUNNING
+2026-12-08 01:19:46 -03: RUNNING
+----------------------------------------------------------
+|                        GetJobRun                       |
++-------------------+------------------------------------+
+|  Erro             |  None                              |
+|  Estado           |  SUCCEEDED                         |
+|  ExecucaoSegundos |  1016                              |
+|  Fim              |  2026-12-08T01:20:11.311000-03:00  |
+|  GlueVersion      |  4.0                               |
+|  Inicio           |  2026-12-08T01:02:47.499000-03:00  |
+|  Tipo             |  G.1X                              |
+|  Workers          |  2                                 |
++-------------------+------------------------------------+
+DPU-horas = 1016 s × 2 workers × 1 DPU / 3600 = 0.5644
+2026-12-08 01:20:24 -03: métricas do job (_metricas):
+{"events": {"linhas_vazias": 0, "por_motivo": {}, "quarentena": 0, "registros_raw": 5000000, "silver": 5000000}, "gold": {"compras_sem_produto": 0, "receita_mensal_por_categoria": 575, "receita_por_categoria": 5}, "products": {"por_motivo": {}, "quarentena": 0, "registros_raw": 250000, "silver": 250000}}
+# código de saída: 0

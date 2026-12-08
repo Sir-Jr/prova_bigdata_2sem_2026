@@ -1,0 +1,41 @@
+$ aws-lab/scripts/sonda_lab.sh mercadofacil-6325269-sonda # 2026-12-07 20:38:25 -03
+sonda em 2026-12-07 20:38:26 -03; identidade: arn:aws:sts::************:assumed-role/voclabs/user5367787=Sirlande_Martins_de_Oliveira_Junior_-_6325269
+== chamadas que a infra faz
+s3:CreateBucket                                                PERMITIDO
+s3:PutPublicAccessBlock                                        PERMITIDO
+s3:PutEncryptionConfiguration (SSE-S3)                         PERMITIDO
+s3:PutBucketOwnershipControls                                  PERMITIDO
+s3:PutObject                                                   PERMITIDO
+s3:GetObject/HeadObject (aws_s3_object)                        PERMITIDO
+s3:GetObjectTagging (aws_s3_object)                            PERMITIDO
+s3:ListBucket                                                  PERMITIDO
+== leituras do aws_s3_bucket (resourceBucketRead, provider 5.31.0)
+s3:ListBucket (HeadBucket)                                     PERMITIDO
+s3:GetBucketPolicy                                             PERMITIDO, com erro não de permissão ((NoSuchBucketPolicy))
+s3:GetBucketAcl                                                PERMITIDO
+s3:GetBucketCORS                                               PERMITIDO, com erro não de permissão ((NoSuchCORSConfiguration))
+s3:GetBucketWebsite                                            PERMITIDO, com erro não de permissão ((NoSuchWebsiteConfiguration))
+s3:GetBucketVersioning                                         PERMITIDO
+s3:GetAccelerateConfiguration                                  PERMITIDO
+s3:GetBucketRequestPayment                                     PERMITIDO
+s3:GetBucketLogging                                            PERMITIDO
+s3:GetLifecycleConfiguration                                   PERMITIDO, com erro não de permissão ((NoSuchLifecycleConfiguration))
+s3:GetReplicationConfiguration                                 PERMITIDO, com erro não de permissão ((ReplicationConfigurationNotFoundError))
+s3:GetEncryptionConfiguration                                  PERMITIDO
+s3:GetBucketObjectLockConfiguration                            NEGADO  ( aws: [ERROR]: An error occurred (AccessDenied) when calling the GetObjectLockConfiguration operation: User: a)
+s3:GetBucketLocation                                           PERMITIDO
+s3:GetBucketTagging                                            PERMITIDO, com erro não de permissão ((NoSuchTagSet))
+== limpeza e demais serviços
+s3:DeleteObject                                                PERMITIDO
+s3:DeleteBucket                                                PERMITIDO
+cloudformation:ValidateTemplate                                PERMITIDO
+cloudformation:ListStacks                                      PERMITIDO
+glue:GetDatabases                                              PERMITIDO
+glue:GetJobs                                                   PERMITIDO
+athena:ListWorkGroups                                          PERMITIDO
+logs:DescribeLogGroups (/aws-glue)                             PERMITIDO
+== negados: 1
+  - s3:GetBucketObjectLockConfiguration
+Leitura: NEGADO em GetObjectTagging → script_via="cli"; numa Put* de garantia → desligar a variável;
+em CreateBucket → nem a stack nem a reserva funcionam. Criação da stack e do workgroup só se confirmam no apply.
+# código de saída: 0

@@ -1,0 +1,17 @@
+$ python3 aws-lab/scripts/athena.py comparar --mes 2028-06 --repeticoes 5 # 2026-12-08 01:29:06 -03
+Comparação em 2026-12-08 01:30:19 -03, mês '2028-06', 5 execuções por consulta, reaproveitamento de resultados desligado.
+
+| Consulta | Tabela | Bytes escaneados | Motor, mediana (ms) | mín. | máx. |
+|---|---|---:|---:|---:|---:|
+| comparacao_um_mes | `events` | 194422 | 622 | 574 | 777 |
+| comparacao_um_mes | `events_sem_particao` | 26730487 | 814 | 568 | 1143 |
+| comparacao_todo_periodo | `events` | 1282755 | 1150 | 932 | 1813 |
+| comparacao_todo_periodo | `events_sem_particao` | 1282714 | 730 | 693 | 1241 |
+
+| Tabela | Arquivos Parquet | Bytes no S3 |
+|---|---:|---:|
+| `events` | 115 | 102630144 |
+| `events_sem_particao` | 115 | 115940304 |
+
+Execuções individuais em aws-lab/data/athena_comparacao.json (fora do git).
+# código de saída: 0
