@@ -1,10 +1,9 @@
 # Nuvem (AWS Learner Lab): reprodução, custo, organização física e IAM
 
-> Estado: infraestrutura e roteiro escritos e conferidos **sem AWS** (B12:
-> `terraform fmt -check`, `init`, `validate` e um plan de fumaça com
-> credenciais falsas). Os números marcados com **[B13]** só existem depois da
-> execução no Learner Lab e não foram estimados de cabeça: ficam em branco até
-> lá.
+> Estado: executado no Learner Lab em duas sessões (2026-12-07, 20:30–20:55,
+> e 2026-12-08, 00:05–02:20). Todos os números das seções 2 e 3 são medidos
+> nessas execuções; as saídas (mascaradas) estão em `aws-lab/evidencias/saidas/`
+> e os prints em `aws-lab/evidencias/`. O resumo da execução está na seção 6.
 
 Arquivos: `aws-lab/infra/` (Terraform), `aws-lab/job/etl_mercadofacil.py`
 (job), `aws-lab/scripts/` (execução e consultas), `aws-lab/REGRAS_SILVER.md`
@@ -38,11 +37,13 @@ aws-lab/scripts/checar_terraform.sh
 ### 1.2 Sessão do Learner Lab
 
 ```bash
-# 4. credenciais: AWS Details → Show → copie para aws-lab/.env (fora do git):
-#    AWS_ACCESS_KEY_ID=...  AWS_SECRET_ACCESS_KEY=...  AWS_SESSION_TOKEN=...
-#    Os scripts carregam o arquivo sem exibi-lo. Para o terraform e o aws
-#    direto, carregue no shell:
-set -a; . aws-lab/.env; set +a
+# 4. credenciais: AWS Details → AWS CLI: Show → cole as três linhas
+#    (aws_access_key_id, aws_secret_access_key, aws_session_token) no perfil
+#    [default] de ~/.aws/credentials, fora do repositório. A AWS CLI e o
+#    Terraform leem o perfil sozinhos. Não defina AWS_PROFILE nem exporte
+#    AWS_ACCESS_KEY_ID no shell: teriam prioridade sobre o arquivo.
+#    (Alternativa: aws-lab/.env com as variáveis AWS_*, ignorado pelo git; os
+#    scripts o carregam se existir.)
 export AWS_DEFAULT_REGION=us-east-1
 date; aws sts get-caller-identity          # evidência 1 (mascarar a conta)
 
@@ -72,9 +73,11 @@ python3 aws-lab/scripts/athena.py consulta aws-lab/scripts/athena/gold_receita_p
 
 # 9. volume completo: gerar a escala (todos os formatos, seed 42) e enviar
 aws-lab/scripts/gerar_escala.sh              # aws-lab/data/escala, ~1 GB
-aws-lab/scripts/enviar_raw.sh aws-lab/data/escala   # evidência 3 (--summarize)
+S3_PARALELO=2 aws-lab/scripts/enviar_raw.sh aws-lab/data/escala   # evidência 3 (--summarize)
+#    S3_PARALELO=2: com upload lento (~0,4 MiB/s) o paralelismo padrão da CLI
+#    deu RequestTimeout; com 2 partes de 16 MiB por vez o envio levou ~37 min.
 aws-lab/scripts/executar_glue.sh             # evidência 4; DPU-horas do custo (sem a cópia)
-aws-lab/scripts/executar_glue.sh --comparacao   # mesma execução + silver sem partição em analise/
+GLUE_WORKERS=6 aws-lab/scripts/executar_glue.sh --comparacao   # + silver sem partição em analise/ (6 workers: ~5 min)
 aws-lab/scripts/executar_crawlers.sh
 python3 aws-lab/scripts/athena.py consulta aws-lab/scripts/athena/gold_receita_por_categoria.sql  # evidência 5
 python3 aws-lab/scripts/athena.py consulta aws-lab/scripts/athena/gold_receita_mensal.sql
@@ -133,13 +136,21 @@ Capacidade (ajuda do AWS CLI, `aws glue get-job-run help`): G.1X = 1 DPU
 
 - **Escolha para as medições:** `G.1X × 2` (variáveis `glue_worker_type` e
   `glue_workers`), o mínimo de um job Spark. O dataset em escala tem ~1 GB
-  (654 MB de `events.jsonl`): cabe com folga em 2 × 16 GB, e um worker a mais
-  só troca tempo por paralelismo, não DPU-horas, enquanto o job paralelizar
-  bem.
+  (654 MB de `events.jsonl`) e coube com folga.
+- **O que a medição corrigiu:** no B12 escrevi que um worker a mais "só troca
+  tempo por paralelismo, não DPU-horas". Não é bem assim: com 2 workers, um é
+  o **driver** e só um é executor (o log contínuo da execução de 2 workers tem
+  apenas os streams `driver` e `-1`). Metade das DPUs paga o driver. Com 6
+  workers (1 driver e 5 executores), a escala levou 300 s e **0,50 DPU-h,
+  mesmo gravando a cópia extra da seção 3**, contra 1.016 s e 0,56 DPU-h com
+  2 workers sem a cópia. Para volume grande, mais workers diluem o driver e
+  **reduzem** as DPU-horas; o padrão de 2 fica para o volume do Lab.
 - **Por que não G.2X+:** o job não tem etapa com muita memória por executor
   (o join com produtos é broadcast; a deduplicação agrupa por `event_id`).
-  G.2X dobra a DPU por worker e se justifica com spill para disco, que se
-  confere nas métricas do job **[B13]**.
+  G.2X dobra a DPU por worker e só se justificaria com spill para disco. As
+  duas execuções da escala terminaram sem erro de memória com G.1X; o
+  detalhe de spill por estágio não foi conferido (os grupos de log foram
+  apagados no encerramento).
 - **Trava de custo:** `timeout` de 30 min, `max_retries = 0`,
   `max_concurrent_runs = 1`. A cópia sem partição da seção 3 **não** é
   argumento padrão do job: só a execução da comparação a pede
@@ -148,18 +159,57 @@ Capacidade (ajuda do AWS CLI, `aws glue get-job-run help`): G.1X = 1 DPU
 - **Para 1 TB:** a escolha muda (seção 2.4): mais workers para caber na janela
   do lote, e G.2X se a deduplicação de produtos com 1 TB passar a fazer spill.
 
-### 2.3 Medições que alimentam a estimativa **[B13]**
+### 2.3 Medições que alimentam a estimativa
 
-| Execução | Volume de `events.jsonl` | Tempo de execução (s) | Workers × DPU | DPU-horas |
+**Glue Job** (G.1X, Glue 4.0; `executar_glue.sh`, conferido no print 4):
+
+| Execução | `events.jsonl` | Tempo de execução (s) | Workers × DPU | DPU-horas |
 |---|---:|---:|---:|---:|
-| reduzido sujo (100.000 eventos) | [B13] | [B13] | 2 × 1 | [B13] |
-| escala (5.000.000 eventos) | 654 MB | [B13] | 2 × 1 | [B13] |
-| escala com `--comparacao` (só para a seção 3; fora do custo) | 654 MB | [B13] | 2 × 1 | [B13] |
+| reduzido sujo (100.000 eventos), sessão 1 | 12.938.027 B (0,0121 GiB) | 117 | 2 × 1 | 0,0650 |
+| escala (5.000.000 eventos), sessão 2 | 653.947.457 B (0,609 GiB) | 1.016 | 2 × 1 | 0,5644 |
+| escala com `--comparacao` (só para a seção 3; fora do custo) | 653.947.457 B | 300 | 6 × 1 | 0,5000 |
 
-DPU-horas = `ExecutionTime` × workers × DPU por worker / 3600 (o
-`executar_glue.sh` imprime a conta). Também se anotam: tamanho da silver e da
-gold no S3 (`aws s3 ls --summarize`), DPU-horas dos crawlers (console do
-Glue) e bytes escaneados por consulta no Athena.
+DPU-horas = `ExecutionTime` × workers × DPU por worker / 3600. O job da
+escala leu 5.000.000 eventos e 250.000 produtos, sem nenhum registro em
+quarentena (o gerador produz dados limpos), e gravou 5 linhas na gold de
+receita e 575 na receita mensal. O reduzido sujo deu, na nuvem, o mesmo
+resultado da execução local: 7 de 7 conferências iguais
+(`comparar_nuvem_local.py`; métricas, gold linha a linha, silver e
+quarentena).
+
+**Crawlers** (campo `DPUHour` de `aws glue list-crawls`):
+
+| Execução | gold | silver | Total |
+|---|---:|---:|---:|
+| reduzido | 0,0375 | 0,0438 | 0,0813 DPU-h |
+| escala | 0,1109 | 0,1121 | 0,2230 DPU-h |
+
+**Tamanhos no S3 depois do job da escala** (`aws s3 ls --summarize`):
+
+| Prefixo | Objetos | Bytes |
+|---|---:|---:|
+| `raw/` (os 7 arquivos) | 7 | 984.256.527 |
+| `silver/events/` (115 partições de `ano_mes`) | 115 | 99.025.484 |
+| `silver/products/` | 1 | 2.506.307 |
+| `quarentena/` | 0 | 0 |
+| `gold/` (2 tabelas) | 2 | 10.628 |
+| `analise/events_sem_particao/` (só com `--comparacao`) | 115 | 115.940.304 |
+
+Esses tamanhos são da execução de 2 workers. A execução de 6 workers regravou
+a silver de eventos com 102.630.144 bytes (tabela da seção 3): o mesmo
+conteúdo (os mesmos 5.000.000 registros). A causa provável é a divisão em
+mais tarefas, que muda os row groups e a compressão; não investiguei. A silver de eventos tem 15,1% do tamanho do `events.jsonl` (Parquet snappy
+contra JSON em texto), e a de produtos 7,1% do `products.json`. Os 115
+arquivos de eventos têm ~0,86 MB em média: arquivos pequenos, como previsto
+no B11.
+
+**Athena:** a consulta da gold escaneou 211 bytes (cobrada pelo mínimo de
+10 MB por consulta); a da receita mensal, 8.181 bytes.
+
+**Crédito do Lab:** o painel ainda mostrava "Used $0 of $50" às ~02:20 de
+2026-12-08, logo depois do destroy. O painel do Learner Lab atualiza com
+atraso. Pelo medido: 1,4337 DPU-h × US$ 0,44 ≈ **US$ 0,63** de Glue (jobs e
+crawlers das duas sessões), mais menos de US$ 0,01 de S3 e Athena.
 
 ### 2.4 Estimativa para 1 TB por base
 
@@ -171,41 +221,72 @@ Glue) e bytes escaneados por consulta no Athena.
 4. Processamento: só `events` e `products` passam pelo job (como no pipeline
    montado); `reviews` e `features` entram só como armazenamento.
 5. **Tempo extrapolado:** DPU-h(GB) = *a* + *b* × GB, com *a* (custo fixo da
-   partida) e *b* (DPU-h por GB) ajustados nas duas medições da seção 2.3,
-   crescimento linear (o job é uma leitura, um filtro e um `groupBy`; o
-   shuffle cresce com o volume).
+   partida) e *b* (DPU-h por GB) ajustados nas duas medições de 2 workers da
+   seção 2.3, crescimento linear (o job é uma leitura, um filtro e um
+   `groupBy`; o shuffle cresce com o volume). Resultado:
+   **a = 0,0549 DPU-h e b = 0,8366 DPU-h/GiB** (GB = 2³⁰ bytes, como no
+   resto da conta). É uma extrapolação de 0,6 GiB para 1.024 GiB, mais de
+   1.000 vezes o volume medido: o número dá a ordem de grandeza, não um
+   orçamento. Com 2 workers, metade das DPUs é do driver (seção 2.2): com
+   mais workers o *b* real tende a ser menor, então a conta é conservadora.
 6. **Produtos com 1 TB:** o join deixa de ser broadcast (sort-merge, com
    shuffle de 1 TB) e a deduplicação por `product_id` também faz shuffle.
    A medição usa um catálogo pequeno e não captura isso: aplico ao TB de
    produtos uma faixa de ×1 a ×2 o custo por GB dos eventos, e o resultado
    sai como **intervalo**.
 7. Consultas: 20 consultas/dia na gold (painel), cada uma lendo a tabela
-   inteira; o tamanho da gold vem da medição **[B13]**.
-8. Logs: ingestão de 1 GB por execução (premissa conservadora a conferir no
-   grupo `/aws-glue/jobs` **[B13]**).
+   inteira. A gold é agregada (categoria e mês) e não cresce com o volume:
+   10,6 KB medidos, então cada consulta paga o mínimo de 10 MB.
+8. Silver: mesma proporção medida (15,1% do JSON de eventos e 7,1% do JSON
+   de produtos); premissa: o 1 TB de cada base é medido em JSON.
+9. Crawlers: o tempo depende do número de arquivos e partições, não do
+   volume; premissa: o DPU-h medido na escala (0,2230) se mantém.
+10. Logs: ingestão de 1 GB por execução. **Não medido:** os grupos de log
+    foram apagados no encerramento sem anotar o `storedBytes` (falha minha
+    no roteiro); fica como premissa conservadora.
 
 **Conta (por mês):**
 
 | Componente | Conta | Valor |
 |---|---|---:|
 | S3: raw | 4 TB = 4.096 GB × US$ 0,023 | US$ 94,21 |
-| S3: silver + quarentena + gold | (tamanho medido / 654 MB) × 1 TB × US$ 0,023 **[B13]** | [B13] |
+| S3: silver + quarentena + gold | (0,1514 + 0,0711) × 1.024 GB = 227,9 GB × US$ 0,023 (a gold, ~10 KB, é desprezível) | US$ 5,24 |
 | S3: upload do raw (1 vez) | 4 TiB em partes de 8 MiB (premissa: tamanho de parte padrão do AWS CLI) = 524.288 PUT × US$ 0,005/1.000 | US$ 2,62 |
-| Glue job | 30 × [*a* + *b* × 1.024 × (1 + fator de produtos 1 a 2)] × US$ 0,44 **[B13]** | [B13] (intervalo) |
-| Glue crawlers | 30 × DPU-h medido × US$ 0,44 **[B13]** | [B13] |
+| Glue job | 30 × [0,0549 + 0,8366 × 1.024 × (1 + fator de produtos 1 a 2)] × US$ 0,44 = 30 × (1.713,4 a 2.570,1 DPU-h) × US$ 0,44 | US$ 22.617,28 a US$ 33.925,56 |
+| Glue crawlers | 30 × 0,2230 DPU-h × US$ 0,44 | US$ 2,94 |
 | Data Catalog | 1 banco, 4 tabelas e ~115 partições de `ano_mes`: muito abaixo de 1 M de objetos | US$ 0,00 (faixa grátis) |
-| Athena | 30 × 20 × tamanho da gold (TB) × US$ 5,00 **[B13]** | [B13] |
+| Athena | 30 × 20 consultas × 10 MB (mínimo cobrado) = 0,0057 TB × US$ 5,00 | US$ 0,03 |
 | CloudWatch Logs | 30 × 1 GB − 5 GB grátis = 25 GB × US$ 0,50 | US$ 12,50 |
-| **Total** | | **[B13]** |
+| **Total** | | **US$ 22.734,82 a US$ 34.043,10 por mês** |
 
-**Quem domina e o que eu mudaria** **[B13]**: o texto final sai das
-medições. Hipóteses que as medições vão confirmar ou derrubar:
+**Quem domina:** o **Glue Job**, com mais de 99% do total. Todo o resto
+(S3, crawlers, catálogo, Athena e logs) soma US$ 117,54 por mês. Duas causas,
+ambas medidas:
 
-- se o Glue dominar: processar só a partição do dia (carga incremental) em vez
-  de reprocessar 1 TB por dia;
-- se o S3 dominar: S3 Lifecycle para mover o raw antigo para uma classe mais
-  barata e apagar a quarentena depois de auditada;
-- se o Athena dominar: consultar a gold particionada e só as colunas usadas.
+1. **A premissa de reprocessar 1 TB por dia.** O lote diário relê o raw
+   inteiro, mesmo que só o último dia tenha mudado.
+2. **A leitura dos eventos por UDF Python** (`json.loads` linha a linha,
+   escolhida no B11 para preservar o texto exato dos números). Com 2 workers,
+   o job inteiro processou ~4.900 eventos por segundo (5.000.000 em 1.016 s, com um único executor); cada linha atravessa a
+   fronteira JVM ↔ Python.
+
+**O que eu mudaria, nesta ordem:**
+
+- **Carga incremental:** processar só a partição do dia (`ano_mes` ou uma
+  data de ingestão) e acrescentar à silver, em vez de reprocessar o
+  histórico. Se o volume novo por dia for 1/30 do total, o custo do job cai
+  na mesma proporção. É a mudança de maior efeito.
+- **Mais workers por execução:** com 6 workers a escala gastou 0,50 DPU-h
+  contra 0,56 com 2, mesmo gravando uma cópia extra (seção 2.2).
+- **Tirar a UDF do caminho comum:** ler com o leitor JSON nativo do Spark
+  (JVM) e usar o `json.loads` só nas linhas em que o número precisa do texto
+  exato, ou usar uma UDF vetorizada (pandas/Arrow) *(complemento)*. Isso
+  troca parte da exatidão garantida no B11 por velocidade e exige refazer os
+  testes de paridade.
+- **S3** (US$ 99 por mês, quase tudo raw): S3 Lifecycle para mover o raw
+  antigo para uma classe mais barata, já que o reprocessamento passa a ser
+  incremental.
+- **Athena:** já custa centavos, porque a gold é pequena e agregada.
 
 ---
 
@@ -243,19 +324,50 @@ do motor (`EngineExecutionTimeInMillis`), com mínimo e máximo, porque o tempo
 de uma tabela de ~100 MB é dominado pela partida da consulta e varia entre
 execuções. Também informa o número de arquivos e o volume no S3.
 
-**Resultado [B13]:** tabela gerada pelo `athena.py comparar`, colada aqui.
+**Resultado** (2026-12-08 01:30, mês `2028-06`, 5 execuções por consulta,
+reaproveitamento de resultados desligado; execuções no print
+`extra_e_athena_consultas_recentes.png`):
 
-**Por que a diferença ocorre** (o que se espera; o texto final segue o
-medido):
+| Consulta | Tabela | Bytes escaneados | Motor, mediana (ms) | mín. | máx. |
+|---|---|---:|---:|---:|---:|
+| um mês | `events` (particionada) | 194.422 | 622 | 574 | 777 |
+| um mês | `events_sem_particao` | 26.730.487 | 814 | 568 | 1.143 |
+| todo o período | `events` (particionada) | 1.282.755 | 1.150 | 932 | 1.813 |
+| todo o período | `events_sem_particao` | 1.282.714 | 730 | 693 | 1.241 |
 
-- consulta 1: na tabela particionada, o Athena lê só a pasta do mês
-  (**poda de partição**, feita pelo catálogo antes de abrir qualquer arquivo);
-  na outra, todos os arquivos têm linhas de todos os meses, e as estatísticas
-  min/max de cada row group cobrem o período inteiro, então ele lê a coluna
-  `ano_mes` de todos os arquivos para filtrar;
-- consulta 2: as duas leem a coluna `event_type` inteira; a diferença deve
-  ser pequena. O custo da partição aparece aqui: k arquivos pequenos e a
-  listagem de ~115 partições.
+| Tabela | Arquivos Parquet | Bytes no S3 |
+|---|---:|---:|
+| `events` | 115 | 102.630.144 |
+| `events_sem_particao` | 115 | 115.940.304 |
+
+Os bytes escaneados foram iguais nas 5 execuções de cada consulta. Os tempos
+variaram até ~2× entre execuções.
+
+**Por que a diferença ocorre:**
+
+- **Consulta de um mês:** a tabela particionada escaneou **137 vezes menos**
+  (194 KB contra 26,7 MB). O Athena lê só a pasta `ano_mes=2028-06/`: é a
+  **poda de partição**, decidida pelo catálogo antes de abrir qualquer
+  arquivo. Na outra tabela, cada um dos 115 arquivos tem linhas de todos os
+  meses, e as estatísticas min/max de cada row group cobrem o período
+  inteiro. Por isso ele precisa ler as colunas da consulta em todos os
+  arquivos para filtrar. Como o Athena cobra por byte escaneado, essa é
+  também a diferença de custo, para uma tabela de 1 TB. Aqui as duas pagaram
+  o mínimo de 10 MB.
+- **Consulta de todo o período:** os bytes são praticamente iguais, porque as
+  duas leem a coluna `event_type` inteira e não há partição a podar. Mas a
+  tabela particionada foi **mais lenta** (mediana de 1.150 contra 730 ms): o
+  Athena lista e planeja 115 partições com arquivos de ~0,9 MB. É o preço da
+  partição quando a consulta não filtra por ela.
+- **Tamanho:** a cópia sem partição ocupa 13% a mais (116 contra 103 MB).
+  Misturar todos os meses no mesmo arquivo deixa cada coluna menos
+  homogênea, e a compressão rende menos.
+
+**Conclusão:** particionar pela coluna usada nos filtros (`ano_mes`) é a
+escolha certa para o painel, que consulta por mês. O que eu ajustaria em
+volume real é o tamanho dos arquivos: com 1 TB, cada mês teria ~1,3 GB e os
+arquivos seriam grandes o bastante. No volume do Lab, ~115 arquivos de
+0,9 MB são pequenos demais, e isso aparece na consulta sem filtro.
 
 ---
 
@@ -323,8 +435,8 @@ Glue.
 
 | Restrição | Contorno | Onde |
 |---|---|---|
-| `aws_s3_bucket` bloqueado por SCP | bucket criado por uma **stack do CloudFormation** (`aws_cloudformation_stack` com `AWS::S3::Bucket`): o Terraform guarda a stack no state e o `destroy` apaga a stack e o bucket. Reserva: `bucket_via = "cli"` (`aws s3api` por `local-exec`) | `aws-lab/infra/s3.tf`; justificativa em `docs/DECISOES.md` |
-| Cada propriedade do bucket é uma chamada de API que a SCP pode negar | BPA, SSE-S3 e Ownership declarados, **cada um desligável** por variável; a sonda testa cada chamada antes do apply. Na reserva por CLI, criar o bucket e aplicar as garantias são recursos separados: desligar uma garantia só reaplica os comandos e não recria (nem apaga) o bucket. Desligados na execução: **[B13]** | `variables.tf`, `s3.tf`, `sonda_lab.sh` |
+| `aws_s3_bucket` bloqueado por SCP. **Causa medida pela sonda:** das 15 leituras que o `aws_s3_bucket` 5.31.0 faz depois de criar o bucket, só `s3:GetObjectLockConfiguration` é negada (AccessDenied); o provider só tolera `MethodNotAllowed`, `NotImplemented` e `ObjectLockConfigurationNotFound` nessa leitura, e o recurso falha | bucket criado por uma **stack do CloudFormation** (`aws_cloudformation_stack` com `AWS::S3::Bucket`): o Terraform guarda a stack no state e o `destroy` apaga a stack e o bucket. Reserva: `bucket_via = "cli"` (`aws s3api` por `local-exec`) | `aws-lab/infra/s3.tf`; justificativa em `docs/DECISOES.md` |
+| Cada propriedade do bucket é uma chamada de API que a SCP pode negar | BPA, SSE-S3 e Ownership declarados, **cada um desligável** por variável; a sonda testa cada chamada antes do apply. Na reserva por CLI, criar o bucket e aplicar as garantias são recursos separados: desligar uma garantia só reaplica os comandos e não recria (nem apaga) o bucket. Na execução, a sonda deu as três chamadas como PERMITIDAS e nenhuma foi desligada (prints `extra_b` e `extra_b2`) | `variables.tf`, `s3.tf`, `sonda_lab.sh` |
 | O `aws_s3_object` relê o objeto a cada refresh com `HeadObject` e `GetObjectTagging` (provider 5.31.0, `ObjectListTags` em `internal/service/s3/tags.go`), que a SCP pode negar | a sonda testa as duas leituras; reserva `script_via = "cli"` (upload pelo AWS CLI, refeito quando o MD5 do script muda) | `s3.tf`, `sonda_lab.sh` |
 | Bucket com objetos não é apagado | `terraform_data` esvaziador (`aws s3 rm --recursive` no destroy), destruído antes do bucket | `s3.tf` |
 | Não se criam roles nem policies | job e crawlers usam a `LabRole` por ARN (variável) | `glue.tf` |
@@ -332,3 +444,32 @@ Glue.
 | Workgroup do Athena pode ser negado | `criar_workgroup = false` usa o `primary` | `athena.tf` |
 | Grupos de log do Glue ficam fora do state, com retenção infinita | `encerrar_sessao.sh` lista e apaga, com confirmação | `aws-lab/scripts/` |
 | Sessão de ~4 h, credenciais temporárias | roteiro fechado (seção 1), reduzido antes da escala, `destroy` ao fim de cada sessão | seção 1 |
+| Credenciais de uma sessão encerrada continuam respondendo ao `sts get-caller-identity`, mas todas as outras chamadas são negadas pela política `voc-cancel-cred` | a validação das credenciais faz também uma chamada que depende de permissão (`s3api list-buckets`) | `comum.sh` |
+| Crawler criado em paralelo com o bucket recusava o alvo (404): o caminho vem de uma variável e não cria dependência implícita com a stack | `depends_on = [terraform_data.esvaziador]` nos crawlers (o esvaziador só existe depois do bucket) | `glue.tf`, `tests/test_infra.py` |
+| Upload lento (~0,4 MiB/s) e paralelismo padrão da CLI: `RequestTimeout` nas partes do multipart | `S3_PARALELO=2` no `enviar_raw.sh` (config temporária com 2 partes de 16 MiB por vez e 10 tentativas) | `enviar_raw.sh` |
+| O console mostra o ID da conta no cabeçalho, e o nome da stack do próprio Lab termina com o número da conta | os prints do console são mascarados com um retângulo sólido gravado nos pixels; as saídas de terminal passam pelo `mascarar`, que cobre também o ARN encurtado pelo Terraform (`us-east-1:033871...`) | `comum.sh`, `registrar.sh` |
+
+**Diferença entre nuvem e local:** no S3, o Glue grava objetos vazios
+`silver_$folder$`, `gold_$folder$` e `quarentena_$folder$` (marcadores de pasta
+do conector S3 do Hadoop; print `extra_c`). Eles não entram nas tabelas,
+porque os crawlers apontam para as subpastas, e o esvaziador os apaga no
+destroy.
+
+---
+
+## 6. Execução no Learner Lab (B13)
+
+| Etapa | Resultado | Evidência |
+|---|---|---|
+| Credenciais e identidade | `assumed-role/voclabs/...`, conta mascarada | `01_sts_get_caller_identity.png` |
+| Sonda de permissões | 1 negada (`GetObjectLockConfiguration`), todas as chamadas da infra permitidas | `saidas/sonda.txt` |
+| `terraform plan` e `apply` | 8 recursos, sem erros (sessão 2, 00:07) | `02_terraform_apply.png`, `saidas/plan.txt` |
+| Reduzido sujo (sessão 1) | job SUCCEEDED em 117 s; nuvem igual ao local (7 de 7) | `saidas/glue_reduzido.txt`, `saidas/comparar_reduzido.txt` |
+| Escala no `raw/` | 7 arquivos, 938,7 MiB | `03_s3_dataset_escala.png` |
+| Job da escala | SUCCEEDED, 1.016 s, 2 workers; com a cópia, 300 s, 6 workers | `04_glue_job_succeeded.png`, `saidas/glue_escala*.txt` |
+| Crawlers e catálogo | 4 tabelas; `events` com partição `ano_mes` | `extra_d_glue_catalogo.png` |
+| Athena | gold com 5 categorias; comparação da seção 3 | `05_athena_gold.png`, `extra_e_athena_consultas_recentes.png` |
+| Bucket privado | bloqueio público, ACLs desabilitadas e SSE-S3 | `extra_a_cloudformation_stack.png`, `extra_b*.png`, `extra_c_s3_camadas.png` |
+| `terraform destroy` | 8 recursos destruídos; conferência sem sobras; 4 grupos de log apagados | `06_terraform_destroy.png`, `saidas/destroy2.txt`, `saidas/conferencia_destroy2.txt` |
+
+Nas duas sessões, o destroy rodou ao fim; nada ficou criado entre elas.

@@ -1211,13 +1211,18 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   casos pelos dois, e as diferenças intencionais ficam listadas nele (domínio:
   negativo, mais de 2 casas, fora do long; e `1.0000000000000001`, que o float
   arredonda para inteiro e o job, lendo o texto exato, recusa).
-  **A conferir na primeira execução pequena no Glue (B13):**
-  - o status do job no fim normal: o script não levanta `SystemExit(0)` (só
-    chama `sys.exit` com código de erro), porque não confirmamos como o Glue
-    trata um `SystemExit(0)`;
-  - o tempo da etapa 1 (leitura com UDF Python): no container, 11,1 s para
-    5 M de linhas com 12 núcleos; no Glue, com menos núcleos por worker, o
-    número medido entra na estimativa de custo do `nuvem.md`.
+  **Conferido no Glue (B13):**
+  - fim normal: as 3 execuções (reduzido, escala e escala com a cópia)
+    terminaram `SUCCEEDED`. O script não levanta `SystemExit(0)`, então a
+    dúvida sobre como o Glue o trataria não chegou a ser testada;
+  - leitura e escrita em `s3://`: o reduzido sujo deu na nuvem o mesmo
+    resultado da execução local, em 7 de 7 conferências
+    (`comparar_nuvem_local.py`);
+  - tempo da etapa 1 (UDF Python): **não isolado**. No container, 11,1 s para
+    5 M de linhas com 12 núcleos; no Glue, o job inteiro levou 1.016 s com
+    2 workers, que são 1 driver e 1 executor de 4 vCPU (~4.900 eventos por
+    segundo). Os grupos de log, que permitiriam somar o tempo da UDF por
+    tarefa, foram apagados no encerramento antes dessa conta.
 - **O que mudaria:** com bookmarks (carga incremental) ou o catálogo como
   origem, o `GlueContext` passaria a valer a dependência.
 
@@ -1240,8 +1245,8 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   - `ano_mes`: 5 M de eventos a 1 por minuto cobrem cerca de 9,5 anos, ~115
     partições; por dia seriam ~3.470 partições de arquivos pequenos; por
     `event_type`, 3 partições desbalanceadas. Medido no volume de 100.000:
-    3 partições, 598,7 KiB por arquivo em média. O tamanho em escala é medido
-    no B13 e entra na comparação do B12.
+    3 partições, 598,7 KiB por arquivo em média. Em escala, no Glue (B13):
+    115 partições, 99,0 MB, ~0,86 MB por arquivo.
   - `reviews` e `features` não têm consumidor na nuvem: tratar sem uso seria
     custo sem decisão. Ficam no raw, de onde podem ser reprocessadas.
 - **Limitações e riscos:** a quarentena guarda o texto original, que pode ter
@@ -1371,13 +1376,39 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   `aws` falso no PATH (o 2º apply chamou `rb --force` e `create-bucket`);
   depois da separação, o mesmo cenário só reaplica as duas garantias
   restantes.
-- **Limitações e riscos:** **não sabemos se a SCP permite a stack**: só a
-  sonda e o apply no B13 respondem. O esvaziador roda o AWS CLI no host do
+- **Resultado no Lab (B13):** a stack foi criada em ~20 s nas duas sessões,
+  com as três garantias, e removida pelo destroy. A sonda achou a causa do
+  bloqueio do `aws_s3_bucket`: a SCP nega `s3:GetObjectLockConfiguration`, uma
+  das 15 leituras que o recurso faz logo depois de criar o bucket, e o
+  provider 5.31.0 não tolera esse erro. A reserva por CLI não precisou ser
+  usada.
+- **Limitações e riscos:** o esvaziador roda o AWS CLI no host do
   `destroy`. A política "só TLS" no bucket ficou de fora (mais uma chamada,
   `PutBucketPolicy`, que a SCP pode negar). A regra de nome é mais estrita
   que a do S3 (sem ponto).
 - **O que mudaria:** numa conta sem a SCP, o `aws_s3_bucket` com
   `force_destroy = true`, versionamento e a política de TLS.
+
+### Tipo e número de workers do job
+- **Problema:** escolher o tipo e o número de workers do Glue Job para as
+  medições do Lab e para a estimativa de 1 TB.
+- **Escolha:** `G.1X × 2` como padrão (variáveis `glue_worker_type` e
+  `glue_workers`); o `executar_glue.sh` aceita `GLUE_WORKERS=<n>` para mudar
+  o número só numa execução.
+- **Alternativas consideradas:** G.2X (o dobro de memória e de DPU por
+  worker); mais workers desde o início.
+- **Por que a escolha:** 2 é o mínimo de um job Spark, e a escala (~1 GB)
+  coube sem erro de memória em G.1X, então G.2X só dobraria o custo. Medido
+  (B13): com 2 workers, 1.016 s e 0,5644 DPU-h; com 6 workers, 300 s e
+  0,50 DPU-h, mesmo gravando a cópia sem partição.
+- **Limitações e riscos:** no B12 escrevi que mais workers "só trocam tempo
+  por paralelismo, não DPU-horas". A medição mostrou outra coisa: com 2
+  workers, um deles é o driver (o log contínuo tinha só os streams `driver`
+  e `-1`), e metade das DPUs não processa dados. A estimativa de 1 TB usa as
+  execuções de 2 workers e por isso tende a superestimar o custo.
+- **O que mudaria:** para 1 TB, 10 ou mais workers G.1X, conferindo o spill
+  nas métricas antes de pensar em G.2X; e carga incremental, que reduz muito
+  mais que qualquer ajuste de workers (`aws-lab/nuvem.md`, seção 2.4).
 
 ### Organização física comparada no Athena
 - **Problema:** comparar duas organizações da mesma tabela pelo volume
@@ -1404,7 +1435,12 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   relevante está nos bytes. A cópia custa mais uma escrita no job; por isso
   ela não é padrão (com 1 TB por dia, regravaria a silver inteira todo dia
   para uma comparação feita uma vez), e o custo da seção 2.4 usa a execução
-  sem ela. Resultados: **[B13]**.
+  sem ela.
+- **Resultado (B13, mês `2028-06`):** com filtro de um mês, a particionada
+  escaneou 194 KB contra 26,7 MB (137 vezes menos), pela poda de partição; sem
+  filtro, os bytes foram iguais (1,28 MB), mas a particionada foi mais lenta
+  (mediana de 1.150 contra 730 ms), pelo custo de planejar 115 partições de
+  arquivos pequenos. Tabela completa em `aws-lab/nuvem.md`, seção 3.
 - **O que mudaria:** com consultas que filtram por outra coluna (ex.:
   `user_id`), a comparação seria partição × ordenação (`sortWithinPartitions`)
   para aproveitar as estatísticas min/max dos row groups.
@@ -1425,7 +1461,10 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   tem hashes, nenhum segredo. A imagem Docker do Terraform precisaria das
   credenciais e do AWS CLI dentro do container (o esvaziador usa o CLI).
 - **Limitações e riscos:** o `init` precisa de rede (baixa o provider); o
-  `plan` real precisa de credenciais e só roda no Lab (B13). No B12 o plan
-  rodou com credenciais falsas, fora do repositório, só para conferir o grafo.
+  `plan` real precisa de credenciais e só roda no Lab. No B12 o plan rodou
+  com credenciais falsas, fora do repositório, só para conferir o grafo; no
+  B13, o plan real deu 8 recursos sem erros (`aws-lab/evidencias/saidas/`).
+  O primeiro apply da sessão 1 falhou só nos crawlers, criados antes do
+  bucket: faltava um `depends_on`, corrigido e testado.
 - **O que mudaria:** num time, um backend remoto para o state (S3 + trava),
   em vez do state local.
