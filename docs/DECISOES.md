@@ -1406,9 +1406,12 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   workers, um deles é o driver (o log contínuo tinha só os streams `driver`
   e `-1`), e metade das DPUs não processa dados. A estimativa de 1 TB usa as
   execuções de 2 workers e por isso tende a superestimar o custo.
-- **O que mudaria:** para 1 TB, 10 ou mais workers G.1X, conferindo o spill
-  nas métricas antes de pensar em G.2X; e carga incremental, que reduz muito
-  mais que qualquer ajuste de workers (`aws-lab/nuvem.md`, seção 2.4).
+- **O que mudaria:** para 1 TB, primeiro a carga incremental: reprocessar
+  1 TB por dia (1.713 a 2.570 DPU-h) levaria 171 a 257 h com 10 workers e não
+  cabe no timeout de 30 min com nenhum número razoável de workers. Com 1/30
+  do volume por dia, 60 a 90 workers G.1X levam de ~40 min a ~1,5 h, com o
+  timeout ajustado para ~2 h; conferindo o spill antes de pensar em G.2X e as cotas do Glue
+  da conta (`aws-lab/nuvem.md`, seção 2.4, "Janela do lote").
 
 ### Organização física comparada no Athena
 - **Problema:** comparar duas organizações da mesma tabela pelo volume
@@ -1438,9 +1441,9 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   sem ela.
 - **Resultado (B13, mês `2028-06`):** com filtro de um mês, a particionada
   escaneou 194 KB contra 26,7 MB (137 vezes menos), pela poda de partição; sem
-  filtro, os bytes foram iguais (1,28 MB), mas a particionada foi mais lenta
-  (mediana de 1.150 contra 730 ms), pelo custo de planejar 115 partições de
-  arquivos pequenos. Tabela completa em `aws-lab/nuvem.md`, seção 3.
+  filtro, os bytes foram iguais (1,28 MB) e a mediana da particionada foi
+  maior (1.150 contra 730 ms), mas as faixas se sobrepõem: é uma tendência,
+  não uma conclusão, com 5 execuções. Tabela completa em `aws-lab/nuvem.md`, seção 3.
 - **O que mudaria:** com consultas que filtram por outra coluna (ex.:
   `user_id`), a comparação seria partição × ordenação (`sortWithinPartitions`)
   para aproveitar as estatísticas min/max dos row groups.

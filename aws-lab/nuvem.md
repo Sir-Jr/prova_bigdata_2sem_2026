@@ -156,8 +156,11 @@ Capacidade (ajuda do AWS CLI, `aws glue get-job-run help`): G.1X = 1 DPU
   argumento padrão do job: só a execução da comparação a pede
   (`executar_glue.sh --comparacao`), e as DPU-horas do custo vêm da execução
   sem ela.
-- **Para 1 TB:** a escolha muda (seção 2.4): mais workers para caber na janela
-  do lote, e G.2X se a deduplicação de produtos com 1 TB passar a fazer spill.
+- **Para 1 TB:** a escolha muda (seção 2.4, "Janela do lote"): o
+  reprocessamento diário completo não cabe nem no timeout de 30 min nem num
+  dia com poucos workers; com carga incremental, ~60 a 90 workers G.1X por
+  ~40 min a ~1,5 h, com o timeout ajustado para ~2 h (`glue_timeout_minutos`). G.2X só se a
+  deduplicação de produtos com 1 TB passar a fazer spill.
 
 ### 2.3 Medições que alimentam a estimativa
 
@@ -216,6 +219,16 @@ crawlers das duas sessões), mais menos de US$ 0,01 de S3 e Athena.
 **Premissas:**
 
 1. Cada base (eventos, produtos, reviews, features) tem 1 TB no raw: 4 TB.
+   **Dado real com período fixo, não o gerador:** o gerador cria um evento
+   por minuto a partir de uma data fixa (`TS_BASE + i × 60`), então mais
+   eventos significam um período mais longo, não meses mais cheios. Com
+   1 TiB de `events.jsonl` (~130,8 bytes por evento) ele geraria ~8,4 bilhões
+   de eventos, ~16 mil anos e ~191.800 partições de `ano_mes`, cada uma com
+   os mesmos ~0,86 MB de hoje, e o `ts` passaria do ano 9999 (comportamento
+   do Spark com essas datas não conferido). Isso não representa um negócio
+   real. A estimativa supõe **1 TB de dados reais cobrindo o mesmo período
+   da escala (~9,5 anos, ~115 meses), com meses mais densos**: cada partição
+   teria ~1,35 GB na silver (155 GB / 115).
 2. Frequência: **uma execução completa por dia** (lote diário), 30 dias/mês.
 3. Retenção: raw, silver e gold guardados o mês todo (S3 Standard).
 4. Processamento: só `events` e `products` passam pelo job (como no pipeline
@@ -227,8 +240,11 @@ crawlers das duas sessões), mais menos de US$ 0,01 de S3 e Athena.
    **a = 0,0549 DPU-h e b = 0,8366 DPU-h/GiB** (GB = 2³⁰ bytes, como no
    resto da conta). É uma extrapolação de 0,6 GiB para 1.024 GiB, mais de
    1.000 vezes o volume medido: o número dá a ordem de grandeza, não um
-   orçamento. Com 2 workers, metade das DPUs é do driver (seção 2.2): com
-   mais workers o *b* real tende a ser menor, então a conta é conservadora.
+   orçamento. A reta passa exatamente pelos dois pontos, então não há teste
+   de linearidade; e os dois medem cargas um pouco diferentes (o reduzido é
+   sujo, com quarentena e duplicatas; a escala é limpa). Com 2 workers,
+   metade das DPUs é do driver (seção 2.2): com mais workers o *b* real tende
+   a ser menor, então a conta é conservadora.
 6. **Produtos com 1 TB:** o join deixa de ser broadcast (sort-merge, com
    shuffle de 1 TB) e a deduplicação por `product_id` também faz shuffle.
    A medição usa um catálogo pequeno e não captura isso: aplico ao TB de
@@ -240,7 +256,9 @@ crawlers das duas sessões), mais menos de US$ 0,01 de S3 e Athena.
 8. Silver: mesma proporção medida (15,1% do JSON de eventos e 7,1% do JSON
    de produtos); premissa: o 1 TB de cada base é medido em JSON.
 9. Crawlers: o tempo depende do número de arquivos e partições, não do
-   volume; premissa: o DPU-h medido na escala (0,2230) se mantém.
+   volume. Com a premissa 1 (as mesmas ~115 partições, com arquivos maiores),
+   o DPU-h medido na escala (0,2230) se mantém. Com o período do gerador
+   (~191.800 partições), não se manteria.
 10. Logs: ingestão de 1 GB por execução. **Não medido:** os grupos de log
     foram apagados no encerramento sem anotar o `storedBytes` (falha minha
     no roteiro); fica como premissa conservadora.
@@ -254,10 +272,28 @@ crawlers das duas sessões), mais menos de US$ 0,01 de S3 e Athena.
 | S3: upload do raw (1 vez) | 4 TiB em partes de 8 MiB (premissa: tamanho de parte padrão do AWS CLI) = 524.288 PUT × US$ 0,005/1.000 | US$ 2,62 |
 | Glue job | 30 × [0,0549 + 0,8366 × 1.024 × (1 + fator de produtos 1 a 2)] × US$ 0,44 = 30 × (1.713,4 a 2.570,1 DPU-h) × US$ 0,44 | US$ 22.617,28 a US$ 33.925,56 |
 | Glue crawlers | 30 × 0,2230 DPU-h × US$ 0,44 | US$ 2,94 |
-| Data Catalog | 1 banco, 4 tabelas e ~115 partições de `ano_mes`: muito abaixo de 1 M de objetos | US$ 0,00 (faixa grátis) |
+| Data Catalog | 1 banco, 4 tabelas e ~115 partições de `ano_mes` (premissa 1): muito abaixo de 1 M de objetos | US$ 0,00 (faixa grátis) |
 | Athena | 30 × 20 consultas × 10 MB (mínimo cobrado) = 0,0057 TB × US$ 5,00 | US$ 0,03 |
 | CloudWatch Logs | 30 × 1 GB − 5 GB grátis = 25 GB × US$ 0,50 | US$ 12,50 |
 | **Total** | | **US$ 22.734,82 a US$ 34.043,10 por mês** |
+
+**Janela do lote:** as contas acima usam DPU-horas. Em tempo de relógio, com
+o reprocessamento diário completo (1.713 a 2.570 DPU-h por execução):
+
+| Workers G.1X | Duração de uma execução | Cabe no timeout de 30 min? | Cabe num dia? |
+|---:|---:|---|---|
+| 10 | 171 a 257 h | não | não |
+| 108 | 15,9 a 23,8 h | não | sim, no limite |
+| ~3.400 a 5.100 | 30 min | só assim | sim |
+
+O reprocessamento completo não cabe no timeout de 30 min com nenhum número
+razoável de workers, e com 10 workers não cabe nem num dia. Isso reforça a
+carga incremental: com 1/30 do volume por dia (57 a 86 DPU-h), 60 a 90
+workers levam de ~40 min a ~1,5 h, e o `glue_timeout_minutos` teria de subir
+para ~2 h.
+O timeout de 30 min é uma trava de custo para o volume do Lab, não para 1 TB.
+O número de workers também esbarra nas cotas do Glue da conta, que não
+conferi.
 
 **Quem domina:** o **Glue Job**, com mais de 99% do total. Todo o resto
 (S3, crawlers, catálogo, Athena e logs) soma US$ 117,54 por mês. Duas causas,
@@ -355,19 +391,25 @@ variaram até ~2× entre execuções.
   também a diferença de custo, para uma tabela de 1 TB. Aqui as duas pagaram
   o mínimo de 10 MB.
 - **Consulta de todo o período:** os bytes são praticamente iguais, porque as
-  duas leem a coluna `event_type` inteira e não há partição a podar. Mas a
-  tabela particionada foi **mais lenta** (mediana de 1.150 contra 730 ms): o
-  Athena lista e planeja 115 partições com arquivos de ~0,9 MB. É o preço da
-  partição quando a consulta não filtra por ela.
+  duas leem a coluna `event_type` inteira e não há partição a podar. A
+  mediana da particionada foi maior (1.150 contra 730 ms), mas as faixas se
+  sobrepõem: o mínimo da particionada (932 ms) fica abaixo do máximo da outra
+  (1.241 ms). Com 5 execuções e variação de até 2×, é uma **tendência, não
+  uma conclusão**. A explicação provável é o custo de listar e planejar 115
+  partições com arquivos de ~0,9 MB, o preço da partição quando a consulta
+  não filtra por ela. A diferença sólida da comparação é a de bytes.
 - **Tamanho:** a cópia sem partição ocupa 13% a mais (116 contra 103 MB).
   Misturar todos os meses no mesmo arquivo deixa cada coluna menos
   homogênea, e a compressão rende menos.
 
 **Conclusão:** particionar pela coluna usada nos filtros (`ano_mes`) é a
-escolha certa para o painel, que consulta por mês. O que eu ajustaria em
-volume real é o tamanho dos arquivos: com 1 TB, cada mês teria ~1,3 GB e os
-arquivos seriam grandes o bastante. No volume do Lab, ~115 arquivos de
-0,9 MB são pequenos demais, e isso aparece na consulta sem filtro.
+escolha certa para o painel, que consulta por mês. No volume do Lab, ~115
+arquivos de 0,9 MB são pequenos demais. Com 1 TB de dados reais no mesmo
+período (premissa 1 da seção 2.4), cada mês teria ~1,35 GB na silver e os
+arquivos ficariam grandes o bastante. Com o gerador, não: 1 TB viraria
+~191.800 meses com os mesmos 0,9 MB, e a partição por mês passaria a ser um
+problema (partições demais para o catálogo e para o planejamento do
+Athena); aí a partição teria de ser mais grossa, por ano.
 
 ---
 
@@ -468,8 +510,16 @@ destroy.
 | Escala no `raw/` | 7 arquivos, 938,7 MiB | `03_s3_dataset_escala.png` |
 | Job da escala | SUCCEEDED, 1.016 s, 2 workers; com a cópia, 300 s, 6 workers | `04_glue_job_succeeded.png`, `saidas/glue_escala*.txt` |
 | Crawlers e catálogo | 4 tabelas; `events` com partição `ano_mes` | `extra_d_glue_catalogo.png` |
-| Athena | gold com 5 categorias; comparação da seção 3 | `05_athena_gold.png`, `extra_e_athena_consultas_recentes.png` |
+| Athena | gold com 5 categorias; comparação da seção 3 | `05_athena_gold.png` (o editor não mostra data e hora; elas estão no complemento `extra_e_athena_consultas_recentes.png`: a mesma consulta, às 2026-12-08 01:52:38, com os mesmos 451 ms e 0,21 KB) |
 | Bucket privado | bloqueio público, ACLs desabilitadas e SSE-S3 | `extra_a_cloudformation_stack.png`, `extra_b*.png`, `extra_c_s3_camadas.png` |
 | `terraform destroy` | 8 recursos destruídos; conferência sem sobras; 4 grupos de log apagados | `06_terraform_destroy.png`, `saidas/destroy2.txt`, `saidas/conferencia_destroy2.txt` |
 
 Nas duas sessões, o destroy rodou ao fim; nada ficou criado entre elas.
+
+**Como o print 6 foi obtido:** o estudante rodou o destroy no terminal
+(`date; terraform ... destroy ... | sed`) e o pôs em segundo plano enquanto
+ele rodava; por isso a saída foi para um arquivo, e não para a tela. O print
+mostra esse arquivo exibido logo depois do fim do comando: a data (02:18:07)
+é a do `date` que abriu o próprio comando, e as linhas são a saída real do
+Terraform, sem edição (a conta encurtada no ARN foi coberta no print). A
+saída completa está em `saidas/destroy2.txt`.
