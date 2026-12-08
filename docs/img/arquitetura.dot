@@ -6,7 +6,8 @@
 //            tracejada azul  = execução / controle (chama, executa, assume a role)
 //            pontilhada laranja = provisionamento pelo Terraform
 //   Bordas — grossa preta = existe / implementado
-//            fina cinza   = previsto (ainda não implementado)
+//            fina cinza   = previsto (no B14, só as pastas de dados gerados,
+//                           que não são componentes: a legenda as nomeia)
 //   Para marcar um componente como implementado, troque a classe "previsto"
 //   pelos atributos de "implementado" no nó correspondente.
 digraph arquitetura {
@@ -102,6 +103,8 @@ digraph arquitetura {
     subgraph cluster_aws {
         label="2. AWS Academy Learner Lab — us-east-1\nrecursos temporários, removidos com terraform destroy";
         style="rounded,filled"; fillcolor="#fdf0e3"; color="#d9822b"; fontsize=13;
+        // Executado no Learner Lab no B13 (2026-12-07 e 2026-12-08): implementado.
+        node [color="#000000", penwidth=2.2];
 
         labrole [label="IAM: LabRole (já existe)\nusada por ARN\nnenhuma role/policy criada", shape=note, fillcolor="#fbe0c3"];
 
@@ -123,11 +126,12 @@ digraph arquitetura {
             style="rounded,filled"; fillcolor="#ffffff"; color="#d9822b"; fontsize=10;
             etapa1 [label="1) validação\nraw → silver / quarentena"];
             etapa2 [label="2) agregação\nsilver → gold"];
+            { rank=same; etapa1; etapa2; }
         }
 
-        crawler [label="Glue Crawlers\ngold · silver/analise"];
+        crawler [label="2 Glue Crawlers\ngold · silver + analise"];
         catalog [label="Glue Data Catalog\n(metadados)", shape=note, fillcolor="#fbe0c3"];
-        athena  [label="Athena\nSQL sobre o S3"];
+        athena  [label="Athena · workgroup mercadofacil\nSQL sobre o S3\n(limite de bytes por consulta)"];
 
         s3script -> etapa1 [style=dashed, color="#2b6cb0", lhead=cluster_glue, xlabel="script_location"];
         raw      -> etapa1;
@@ -135,7 +139,7 @@ digraph arquitetura {
         etapa1   -> quar;
         silver   -> analise [style=dashed, label="--copia-sem-\nparticao"];
         analise  -> crawler [style=dashed];
-        silver   -> etapa2;
+        silver   -> etapa2 [constraint=false];
         etapa2   -> gold;
         gold     -> crawler [label="infere\nesquema"];
         crawler  -> catalog [label="registra"];
@@ -158,8 +162,8 @@ digraph arquitetura {
     subgraph cluster_consumo_nuvem {
         label="4b. Consumo e registro da nuvem";
         style="rounded,filled"; fillcolor="#e9f6ea"; color="#4c9a53"; fontsize=13;
-        evidencias [label="aws-lab/evidencias/\n6 prints com data e hora", shape=folder, fillcolor="#fff8dc"];
-        nuvemmd    [label="aws-lab/nuvem.md\nreprodução · custo · Athena · IAM", shape=note];
+        evidencias [label="aws-lab/evidencias/\n6 prints obrigatórios + 6 extras\n+ saídas mascaradas", shape=folder, fillcolor="#fff8dc", color="#000000", penwidth=2.2];
+        nuvemmd    [label="aws-lab/nuvem.md\nreprodução · custo medido · Athena · IAM", shape=note, color="#000000", penwidth=2.2];
     }
     usuario [label="usuário / professor\n(curl, navegador, repositório)", shape=ellipse, fillcolor="#e9f6ea"];
 
@@ -175,7 +179,7 @@ digraph arquitetura {
         l2a -> l2b [style=dashed, color="#2b6cb0"];
         l3a -> l3b [style=dotted, color="#d9822b", penwidth=1.6];
         limp [shape=box, style="rounded", label="implementado / fornecido", color="#000000", penwidth=2.2, margin="0.06,0.02"];
-        lprv [shape=box, style="rounded", label="previsto", color="#8a8a8a", penwidth=1, margin="0.06,0.02"];
+        lprv [shape=folder, style="filled", fillcolor="#fff8dc", label="dado gerado (não versionado)", color="#8a8a8a", penwidth=1, margin="0.06,0.02"];
     }
 
     // =================================================================== Fluxos entre blocos
@@ -186,7 +190,8 @@ digraph arquitetura {
     awscli   -> raw;
     awscli   -> etapa1   [style=dashed, color="#2b6cb0", lhead=cluster_glue];
     script   -> s3script [style=dotted, color="#d9822b", penwidth=1.6];
-    terraform -> labrole [style=dotted, color="#d9822b", penwidth=1.6, lhead=cluster_aws];
+    terraform -> raw     [style=dotted, color="#d9822b", penwidth=1.6, lhead=cluster_s3, label="stack\nCloudFormation"];
+    terraform -> crawler [style=dotted, color="#d9822b", penwidth=1.6, label="job, crawlers,\nbanco, workgroup"];
 
     // Entradas da API (contrato do enunciado) e dos gráficos
     sql      -> api [ltail=cluster_spark, label="revenue_by_category.csv"];

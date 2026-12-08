@@ -100,8 +100,10 @@ dot -Tpng docs/img/arquitetura.dot -o docs/img/arquitetura.png
 **Legenda.** Setas: contínua = fluxo de dados (lê/grava); tracejada =
 execução ou controle (chama, executa, assume a role); pontilhada =
 provisionamento pelo Terraform. Bordas: grossa = existe ou já implementado;
-fina = previsto. A cada bloco concluído, o componente correspondente passa a
-ter borda grossa, e o desenho registra a evolução do projeto.
+fina = previsto. A cada bloco concluído, o componente correspondente passou a
+ter borda grossa, e o desenho registrou a evolução do projeto. Na versão final
+(B14), todos os componentes estão implementados; só as pastas de dados gerados
+(não versionados) mantêm a borda fina, com entrada própria na legenda.
 
 ### Decisões de desenho
 
@@ -216,5 +218,62 @@ commit próprio, para que o histórico mostre a evolução do projeto.
 
 ## 8. Revisão pós-implementação
 
-*A preencher ao fim do projeto: o que mudou em relação ao planejado (ferramentas,
-desenho de arquitetura, cronograma) e por quê.*
+Escrita no B14 (2026-12-08). As seções 1 a 7 ficam como foram planejadas, com
+as correções feitas ao longo do caminho; aqui está o que mudou e por quê. O
+detalhe de cada mudança está em `DECISOES.md` e em `aws-lab/nuvem.md`.
+
+### 8.1 Ferramentas
+
+| Planejado | O que foi feito | Por quê |
+|---|---|---|
+| Bucket por "uma alternativa ao `aws_s3_bucket`" (sem escolha) | **Stack do CloudFormation** criada pelo Terraform (`aws_cloudformation_stack`), mais um esvaziador (`terraform_data`) que apaga os objetos no `destroy`; reserva pela AWS CLI | No Lab, a sonda mostrou que a SCP nega `s3:GetObjectLockConfiguration`, uma das leituras que o recurso `aws_s3_bucket` do provider 5.31.0 faz depois de criar. A stack não faz essa leitura e passou na SCP |
+| Spark do container para testar o job | Também uma **segunda imagem com Spark 3.3**, só para os testes do job | O Glue 4.0 roda Spark 3.3: o mesmo script foi testado nas duas versões, e as diferenças (o `from_json` normaliza números) mudaram a forma de ler o raw |
+| "Servidor HTTP com atendimento concorrente" | **Biblioteca padrão** (`ThreadingHTTPServer`) | O `requirements.txt` não tem framework web, e o ambiente pedido é o das versões dele |
+| Gráficos gerados por código | matplotlib numa **imagem própria**, fora da imagem da prova | Não acrescentar bibliotecas ao ambiente pedido |
+| Produtos lidos do `products.json` | No ETL, o `products.parquet` | O JSON é um array indentado: o Spark teria de ler os 250.000 produtos como uma unidade só |
+| Um crawler | **Dois crawlers** (gold; silver + cópia sem partição) e um **workgroup** do Athena com limite de bytes | A comparação de organização física (B12) precisava catalogar a silver nas duas versões |
+| Comparação no Athena por CTAS | A cópia sem partição gravada **pelo próprio job** (`--copia-sem-particao`) | O CTAS mudaria também a compressão e não aceita mais de 100 partições (são ~115 meses) |
+
+### 8.2 Desenho de arquitetura
+
+- O nó do Glue Job ganhou as duas etapas lado a lado (o cluster tinha um
+  espaço vazio), e a seta do Terraform passou a apontar para o bucket e para
+  os recursos do Glue, e não para a borda do bloco da AWS.
+- Entraram a quarentena, o prefixo `analise/` (cópia sem partição), o segundo
+  crawler, o workgroup e, no rótulo do Terraform, a stack e o esvaziador.
+- Todos os componentes da AWS passaram a "implementado" depois da execução no
+  Learner Lab (B13).
+- O desenho do B1 contava "seis" estágios no pipeline; eram sete (o `sql` e o
+  `dw` contavam como um). Corrigido no B2.
+
+### 8.3 Cronograma
+
+| Bloco | Previsto | Realizado | Observação |
+|---|---|---|---|
+| B1–B8 | 05 a 07/12 | 05 a 07/12 | no prazo |
+| B9, B10 | 07 e 08/12 | 07/12 | adiantados |
+| B11, B12 | 08/12 | 07/12 | adiantados |
+| B13 | 08/12 | 07/12 (20:30–20:55) e 08/12 (00:05–02:20) | duas sessões do Lab: a primeira foi encerrada antes do envio do volume completo, que levou 36,6 min pela banda de upload |
+| B14 | 09/12 | 08/12 | o dia 09 ficou como margem, como planejado |
+
+O que o planejamento não previu:
+
+- **O upload foi o gargalo da nuvem**, e não o processamento: com o
+  paralelismo padrão da AWS CLI, o envio de ~939 MiB falhou por
+  `RequestTimeout`. O `enviar_raw.sh` passou a aceitar um paralelismo menor.
+- **Credenciais de sessão encerrada:** o `sts get-caller-identity` responde
+  mesmo com elas. A validação passou a exigir uma chamada que depende de
+  permissão.
+- **Revisões externas:** cada bloco passou por perguntas de preparação e por
+  uma revisão depois dos commits, o que gerou commits de ajuste em quase
+  todos os blocos (registrados em `USO_DE_IA.md`).
+
+### 8.4 Onde o histórico mostra a evolução
+
+Cada bloco gerou seus próprios commits no repositório, na ordem do cronograma:
+o planejamento e o desenho primeiro (B1), depois o ambiente (B2), um estágio
+ou par de estágios por bloco (B3 a B10), a nuvem (B11 a B13) e a revisão final
+(B14). Os commits de ajuste de cada revisão ficam logo depois do bloco que
+corrigem. O desenho foi atualizado nos mesmos commits dos blocos que
+implementaram cada componente, e é possível acompanhar a evolução dele com
+`git log --oneline -- docs/img/arquitetura.dot`.
