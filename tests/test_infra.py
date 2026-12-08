@@ -175,7 +175,7 @@ def test_mascara_cobre_a_conta_inteira_e_a_truncada() -> None:
     # B13: o Terraform encurta o ARN ("us-east-1:033871...") e o sed de 12
     # dígitos deixava passar os 6 primeiros dígitos da conta.
     entrada = ("id=arn:aws:cloudformation:us-east-1:123456...t/x\n"
-               "conta 123456789012 chave AKIAABCDEFGHIJKLMNOP\n")
+               "conta 123456789012 chave " + "AKIA" + "ABCDEFGHIJKLMNOP" + "\n")
     for script in ("comum.sh", "registrar.sh"):
         texto = (SCRIPTS / script).read_text(encoding="utf-8")
         regras = re.search(r"sed -uE '([^']+)'", texto).group(1)

@@ -16,6 +16,9 @@ _spec.loader.exec_module(modulo)
 
 # Conta fictícia: o número real nunca entra no repositório.
 CONTA = "123456789012"
+# Chave fictícia montada em partes: escrita inteira, tem o formato exato de
+# uma chave temporária da AWS e dispara o secret scanning do GitHub.
+CHAVE_FICTICIA = "ASIA" + "ABCDEFGHIJKLMNOP"
 
 
 def test_conta_em_todos_os_formatos() -> None:
@@ -30,9 +33,10 @@ def test_conta_em_todos_os_formatos() -> None:
 
 def test_segredos() -> None:
     saida, _ = modulo.mascarar("aws_secret_access_key=abc/DEF+123\n"
-                               "aws_session_token = IQoJb3JpZ2lu\n"
-                               "chave ASIAABCDEFGHIJKLMNOP\n")
-    assert "abc/DEF" not in saida and "IQoJ" not in saida and "ASIAABCD" not in saida
+                               "aws_session_token = tokenFicticio123\n"
+                               f"chave {CHAVE_FICTICIA}\n")
+    assert "abc/DEF" not in saida and "tokenFicticio" not in saida
+    assert CHAVE_FICTICIA not in saida
 
 
 def test_caminhos_da_maquina() -> None:
