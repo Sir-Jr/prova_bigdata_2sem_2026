@@ -101,8 +101,9 @@ na regra atual, eventos às 09:00, às 14:30 e às 16:00 do dia da mudança caem
 em uma versão cada (`moda`, `casa`, `casa`); na regra antiga, em duas.
 
 **Limite:** a estrutura está pronta, e a regra de vigência é testada com
-uma mudança simulada, mas **a fonte atual não exercita o SCD**. O `products` é um retrato único, sem histórico, e o gerador nunca muda
-a categoria de um produto. Todas as versões carregadas são a primeira.
+uma mudança simulada, mas **a fonte atual não exercita o SCD**. O
+`products` é um retrato único, sem histórico, e o gerador nunca muda a
+categoria de um produto. Todas as versões carregadas são a primeira.
 
 ## 4. Medidas
 

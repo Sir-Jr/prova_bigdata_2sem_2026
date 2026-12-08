@@ -199,3 +199,12 @@ def test_envio_com_paralelismo_configuravel() -> None:
     envio = (SCRIPTS / "enviar_raw.sh").read_text(encoding="utf-8")
     assert '"${S3_PARALELO:-}"' in envio and "max_concurrent_requests" in envio
     assert "AWS_CONFIG_FILE" in envio and 'rm -f "${CONFIG_TMP:?}"' in envio
+
+
+def test_arrays_vazios_com_set_u_no_bash_antigo() -> None:
+    # No bash < 4.4 (o do macOS é 3.2), "${A[@]}" com A vazio e set -u aborta.
+    for script, array in (("gerar_escala.sh", "VOLUME_ARG"), ("executar_glue.sh", "EXTRA")):
+        texto = (SCRIPTS / script).read_text(encoding="utf-8")
+        assert '${%s[@]+"${%s[@]}"}' % (array, array) in texto, script
+    sonda = (SCRIPTS / "sonda_lab.sh").read_text(encoding="utf-8")
+    assert "[[ ${#NEGADOS[@]} -gt 0 ]] && printf" in sonda

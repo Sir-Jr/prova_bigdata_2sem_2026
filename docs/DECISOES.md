@@ -50,6 +50,7 @@ mesmas em todos os estágios, e as de normalização ficam num lugar só
 | Linha vazia no JSONL | Ignorada: não é um registro | `stream`, `rdd`, `nlp` |
 | BOM (`\ufeff`) no início do arquivo | Lido com `utf-8-sig`: o BOM não cola no primeiro campo (no CSV, cairia no nome da coluna `category`) | `wordcount`, `nlp`, `dw`, `viz` |
 | Soma das receitas ≤ 0 no `viz` | A participação não tem sentido: `pct_share = 0.00` em todas as linhas, com aviso. Com soma > 0 e alguma receita negativa, vale a fórmula do contrato (pode passar de 100 ou ficar negativa), com aviso | `viz` |
+| Campo inválido nos arquivos da `api` (`revenue` ou `pct_share` sem 2 casas, `rank` não inteiro, cabeçalho errado, JSON malformado) | **A API não sobe** (código 1, antes de abrir a porta), com o arquivo e a linha na mensagem. Diferente dos estágios: esses 4 arquivos são saídas de outros estágios com formato fixo, e um campo fora dele indica entrada errada, não dado sujo da fonte; responder com um valor nulo esconderia o erro de quem consulta (`docs/api.md`, "Inicialização") | `api` |
 | Domínio do preço (negativo, mais de 2 casas) | **Não validado nos estágios**: a normalização só converte o tipo. Na **silver** (job de ETL), preço ≥ 0 (o 0 é válido) e no máximo 2 casas no valor; negativo vai para a quarentena com `PRECO_NEGATIVO`, mais de 2 casas com `PRECO_MAIS_DE_2_CASAS` (`aws-lab/REGRAS_SILVER.md`) | silver; nos estágios, nenhum; no `dw`, receita negativa entra no ranking como está, com aviso |
 | Silver × `sql` (preço inválido, linha que não é JSON etc.) | O `sql` transforma o campo inválido em nulo e mantém a compra; a silver **recusa a linha** e a manda para a quarentena com motivo (o contrato da silver pede validação com quarentena). A gold aplica a regra de cálculo do `sql` sobre a silver: com entrada limpa as duas são iguais (testado); com entrada suja, a diferença são exatamente as compras na quarentena | job de ETL × `sql` |
 
@@ -109,8 +110,8 @@ também compara o token cru com o léxico, sem normalizar (ver a seção NLP).
   - A slim-bookworm é a menor combinação que atende às duas versões exigidas
     com pacotes oficiais.
   - Não acrescentar bibliotecas elimina o risco de "ambiente diferente do
-    pedido". Consequência assumida: a API (B10) usará o `http.server` da
-    biblioteca padrão.
+    pedido". Consequência assumida: a API (B10) usa o servidor HTTP da
+    biblioteca padrão (`ThreadingHTTPServer`).
   - O import sob demanda faz `nosql`, `dw`, `viz` e `api` não subirem a JVM.
   - Os resultados agregados da amostra têm poucas linhas, e o Python grava o
     CSV exatamente no formato do contrato (`\n`, UTF-8, 2 casas via
@@ -295,7 +296,9 @@ também compara o token cru com o léxico, sem normalizar (ver a seção NLP).
     Com milhares de partes, os batches antigos aparecem como "n/d" no log; a
     contagem não é afetada.
   - Um tipo fora do domínio (ex.: `click`) é contado como um tipo novo, sem
-    validação de domínio. A validação fica para a camada silver (B11).
+    validação de domínio, como pede o contrato do estágio. A validação de
+    domínio ficou na silver (B11): lá, `click` vai para a quarentena com
+    `EVENT_TYPE_FORA_DO_DOMINIO`.
 - **O que mudaria em outro cenário:**
   - Com eventos chegando de verdade (site, app), eu usaria **Kafka** como
     fonte, com `startingOffsets`, checkpoint persistente (para retomar sem
@@ -416,10 +419,13 @@ também compara o token cru com o léxico, sem normalizar (ver a seção NLP).
   - O `product_id` em texto precisa ser um inteiro literal: `"2000.0"` é
     recusado, embora o número `2000.0` seja aceito. O número costuma vir de
     um serializador que grava inteiros como float; o texto é ambíguo.
-  - Uma categoria só com espaços (`" "`) é contada como categoria; a
-    padronização de texto fica para a camada silver (B11).
+  - Uma categoria só com espaços (`" "`) é contada como categoria. A silver
+    (B11) também a aceita, com a mesma regra do `sql` (só `""` e nulo vão para
+    a quarentena, com `CATEGORIA_AUSENTE`).
   - Categorias que diferem só na caixa (`moda` × `Moda`) são contadas
-    separadamente; padronizar texto é trabalho da camada silver (B11).
+    separadamente. Nenhuma camada padroniza texto: a silver (B11) decidiu
+    não padronizar caixa nem espaços, para não contar o que o `sql` não
+    conta (seção "Regras de dados sujos").
   - A ordem das chaves do `catalog_query.json` é por code point (`Moda`
     vem antes de `livros`).
 - **O que mudaria em outro cenário:** com o catálogo como fonte de uma
@@ -479,8 +485,9 @@ também compara o token cru com o léxico, sem normalizar (ver a seção NLP).
     (~1e-10) não chega a 0,005: o valor com 2 casas não muda. Teste:
     `0.1 + 0.2` sai `0.30`. **Se a premissa cair** (preço com 3 casas), uma
     soma pode cair exatamente num `.xx5`, e aí a ordem das parcelas
-    decidiria o arredondamento. Por isso a regra de domínio do preço vai
-    para a silver (B11); hoje ela não é validada.
+    decidiria o arredondamento. Por isso a regra de domínio do preço ficou
+    na silver (B11), que manda preço negativo e com mais de 2 casas para a
+    quarentena; no estágio, ela continua sem validação.
   - **Particionamento:** um teste soma 3.000 compras com 1 partição e
     redistribuídas em 7. As somas brutas diferem nos 5 usuários (ex.:
     `142742.4900000001` × `142742.49`), e as formatadas são iguais.
@@ -720,9 +727,8 @@ também compara o token cru com o léxico, sem normalizar (ver a seção NLP).
 
     O contrato define o token uma vez ("separando por espaço em branco") e
     manda contar "os tokens positivos e negativos". Contar um token e casar
-    outro seria ler duas definições numa frase só. Além disso, a
-    padronização de texto fica na silver (B11), conforme a seção "Regras de
-    dados sujos".
+    outro seria ler duas definições numa frase só. Além disso, nenhuma camada
+    do projeto padroniza texto (seção "Regras de dados sujos").
   - **Tratar negação** (inverter o token depois de `nao`): o contrato
     define a regra como contagem pura, e tratar a negação mudaria a saída.
   - **Spark:** a tarefa não tem junção nem agregação entre linhas. O estágio
@@ -765,14 +771,16 @@ também compara o token cru com o léxico, sem normalizar (ver a seção NLP).
     tendência é ficar `neu`. O aviso de diagnóstico mostra o tamanho do
     problema, mas não o corrige.
   - **`text` inválido infla o `neu`:** na saída, uma review sem texto é
-    igual a uma com texto vazio. Só o log distingue os dois casos, e o
-    rastro por linha fica para a quarentena da silver (B11).
+    igual a uma com texto vazio. Só o log distingue os dois casos. As reviews
+    não passam pela silver (B11 decidiu deixá-las só no raw, sem consumidor
+    na nuvem), então não há quarentena por linha para elas.
   - **Ordem de texto:** `rev-10` fica antes de `rev-9`. Isso vale só para
     ids sem zeros à esquerda, que o gerador não produz.
   - **Memória:** o estágio guarda as reviews em memória para ordenar.
     Medido com 1,25 M de reviews (150 MB): ~12 s e pico de 354 MiB.
 - **O que mudaria em outro cenário:**
-  - Com texto real, digitado por clientes, normalizaria na silver (B11)
+  - Com texto real, digitado por clientes, criaria uma silver de reviews
+    (hoje elas ficam só no raw) e normalizaria nela
     **antes** do estágio, para que contagem e casamento continuassem sobre
     o mesmo token.
   - Com liberdade de método: trataria negação numa janela curta, usaria
@@ -1179,6 +1187,7 @@ também compara o token cru com o léxico, sem normalizar (ver a seção NLP).
 Uma entrada para cada decisão abaixo, com os mesmos campos:
 - Alternativa ao recurso bloqueado para criar o bucket (B12)
 - Definição e propósito de cada camada (`raw`, `silver`, `gold`)
+- Volume reduzido para a execução local e o primeiro teste na nuvem (B11)
 - Regras de validação da silver e tratamento dos rejeitados
 - Escolha das tabelas gold
 - Tipo e número de workers do job (B13)
@@ -1201,8 +1210,9 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
   no container; exigiriam a imagem oficial do Glue); importar o pacote com
   `--extra-py-files` (mais um artefato a enviar e versionar no S3).
 - **Por que a escolha:** não usamos catálogo, bookmarks nem DynamicFrame, os
-  três motivos para precisar do `GlueContext`. Medido: 131 testes passam no
-  3.5.1; no 3.3, 129 passam e 2 são pulados (os de equivalência com o `sql`,
+  três motivos para precisar do `GlueContext`. Medido: 133 testes passam
+  no 3.5.1 (B14); no 3.3, 131 passam e 2 são pulados (B12; o job e seus
+  testes não mudaram depois) (os de equivalência com o `sql`,
   que é o estágio da imagem da prova).
 - **Limitações e riscos:** a imagem 3.3 fixa a versão do Spark, não o ambiente
   do Glue (versão do Java, bibliotecas da AWS, conector do S3); a leitura e a
@@ -1255,6 +1265,38 @@ em `aws-lab/REGRAS_SILVER.md`. Testes em `tests/test_etl.py`.
 - **O que mudaria:** com carga diária, a partição seria pela data de chegada,
   e a escrita passaria a sobrescrever só as partições recebidas
   (`partitionOverwriteMode=dynamic`).
+
+### Volume reduzido para a execução local e o primeiro teste na nuvem
+- **Problema:** o contrato pede o job executado localmente "sobre volume
+  menor", com resultado coerente, e a primeira execução no Glue deve custar
+  pouco e mostrar a quarentena funcionando. O gerador só produz dados limpos.
+- **Escolha:** **gerar** o volume com o próprio gerador
+  (`gerar_dados.py --modo escala --seed 42 --volume 100000`) e injetar
+  sujeira conhecida com `aws-lab/scripts/sujar_dados.py` (seed 42, taxa 1%),
+  que grava um manifesto com a quarentena esperada por motivo. Tudo em
+  `aws-lab/data/reduzido/`, fora do git; o `executar_job_local.sh` refaz os
+  passos.
+- **Alternativas consideradas:** recortar as primeiras N linhas dos 5 M da
+  escala; usar a amostra de 60 eventos; usar só a base suja dos testes
+  (`tests/dados/etl_sujo/`).
+- **Por que a escolha:**
+  - O gerador deriva o catálogo do volume (`_num_produtos`: volume ÷ 20).
+    Recortar 100 mil eventos dos 5 M deixaria eventos que citam os 250.000
+    produtos da escala: ou o catálogo vai inteiro (35 MB de JSON, maior que o
+    volume que se quer reduzir) ou parte das compras fica sem produto. Gerado
+    com `--volume 100000`, vêm 5.000 produtos coerentes com os eventos.
+  - A amostra é pequena demais para medir: 60 eventos não dizem nada sobre
+    tempo, partições ou tamanho de arquivo.
+  - A base suja dos testes prova cada regra isoladamente, mas não mostra o
+    job num volume em que as contas importam. Com o manifesto, a execução
+    local confere cada motivo contra o esperado: na execução local e no Glue,
+    **1.026 de 100.176** linhas de eventos e **15 de 5.005** produtos foram
+    para a quarentena, iguais ao manifesto (B11 e B13).
+- **Limitações e riscos:** a sujeira é inventada, com taxa e motivos
+  escolhidos por nós: prova que as regras funcionam, não qual seria a taxa de
+  erro real. O volume de 100 mil cobre só 3 meses de `ts` (3 partições).
+- **O que mudaria:** com dados reais, o volume menor seria uma amostra
+  estratificada por mês dos dados de produção, e a sujeira, a que aparecesse.
 
 ### Regras de validação da silver e tratamento dos rejeitados
 - **Problema:** o contrato pede tipos, nulos, duplicata por `event_id`,

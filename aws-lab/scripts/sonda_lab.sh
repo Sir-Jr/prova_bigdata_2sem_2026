@@ -70,6 +70,6 @@ if aws s3api head-bucket --bucket "$B" 2>/dev/null; then
   echo "ATENÇÃO: o bucket $B ficou; apague com: aws s3 rb s3://$B --force"
 fi
 echo "== negados: ${#NEGADOS[@]}"
-printf '  - %s\n' "${NEGADOS[@]}"
+[[ ${#NEGADOS[@]} -gt 0 ]] && printf '  - %s\n' "${NEGADOS[@]}"
 echo "Leitura: NEGADO em GetObjectTagging → script_via=\"cli\"; numa Put* de garantia → desligar a variável;"
 echo "em CreateBucket → nem a stack nem a reserva funcionam. Criação da stack e do workgroup só se confirmam no apply."

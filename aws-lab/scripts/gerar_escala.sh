@@ -12,5 +12,5 @@ VOLUME_ARG=()
 [[ $# -ge 1 ]] && VOLUME_ARG=(--volume "$1")
 docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v "${RAIZ}/gerar_dados.py:/app/gerar_dados.py:ro" -v "${DESTINO}:/dados" -w /app \
-  mercadofacil python gerar_dados.py --modo escala --seed 42 --saida /dados "${VOLUME_ARG[@]}"
+  mercadofacil python gerar_dados.py --modo escala --seed 42 --saida /dados ${VOLUME_ARG[@]+"${VOLUME_ARG[@]}"}
 ls -la "${DESTINO}"

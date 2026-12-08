@@ -19,7 +19,7 @@ elif [[ $# -gt 0 ]]; then
 fi
 # GLUE_WORKERS=<n> muda o número de workers só nesta execução (medição de escala).
 [[ -n "${GLUE_WORKERS:-}" ]] && EXTRA+=(--worker-type "${GLUE_WORKER_TYPE:-G.1X}" --number-of-workers "$GLUE_WORKERS")
-RUN=$(aws glue start-job-run --job-name "$JOB" "${EXTRA[@]}" --query JobRunId --output text)
+RUN=$(aws glue start-job-run --job-name "$JOB" ${EXTRA[@]+"${EXTRA[@]}"} --query JobRunId --output text)
 echo "$(agora): ${JOB} iniciado (${RUN})"
 
 while true; do
